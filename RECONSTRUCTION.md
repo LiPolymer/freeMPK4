@@ -2,18 +2,17 @@
 
 这版把原 BSP 的自检程序替换为可以独立编译的 MPK mini IV 应用。原厂镜像只用于验证，以及在本地打包时提供配套的 bootloader 与设备配置页。编译后的应用从自己的 C++ 源码运行。
 
-## 交付文件
+## 工程文件和构建产物
 
 | 路径 | 用途 |
 | --- | --- |
 | `src/stock/` | 演奏状态机、板载菜单、MIDI 路由、SysEx、预设与持久化 |
 | `src/hal/`、`include/mpk4/` | 从所给 BSP 延伸的硬件抽象、USB 描述符与输入处理 |
-| `release/firmware.elf` | ARM ELF，包含用于核对的符号 |
-| `release/firmware.bin` | 裸应用，链接基址 `0x0800C000` |
-| `release/mpk4_app_package.bin` | 给 `tools/mpk4_flash.py` 的应用包，结合原厂 v1.43 文件生成整片镜像 |
+| `.pio/build/mpk4/firmware.elf` | ARM ELF，包含用于核对的符号 |
+| `.pio/build/mpk4/firmware.bin` | 裸应用，链接基址 `0x0800C000` |
+| `.pio/build/mpk4/mpk4_app_package.bin` | 给 `tools/mpk4_flash.py` 的应用包，结合原厂 v1.43 文件生成整片镜像 |
 | `tools/verify_replica.py` | 离线执行参考镜像的指定 Thumb 函数，比较编译产物与协议行为 |
 | `HOST_MODE_FLOW.md` | 宿主启用、屏幕归属、基础模式切换与旋钮发送流程图 |
-| `release/SHA256SUMS.txt` | 交付构建产物的 SHA-256 |
 
 ## 已对照的原厂行为
 

@@ -1,6 +1,15 @@
-# MPK mini IV v1.43 复刻工程 r6
+# MPK mini IV v1.43 复刻工程
 
 以用户提供的 256 KiB v1.43 镜像为参照，使用 OPEN MPK4 C++ BSP 重写应用，目标硬件为 AT32F405RCT7。默认编译复刻应用，原 BSP 自检示例仍可单独构建。应用代码、打包方式、对照结果和剩余差异见 [RECONSTRUCTION.md](RECONSTRUCTION.md)。
+
+## 版本历史
+
+默认分支 `main` 以 r28 固件源码为基线。历史按原始 BSP 和历次交付快照重建，`bsp` 与 `r1` 至 `r28` 对应各版源码。可以用 `git log --oneline --decorate` 浏览，或用 `git diff r27 r28` 比较。提交时间是归档重建时间。
+
+- [RECONSTRUCTION.md](RECONSTRUCTION.md) 记录原厂对照和剩余差异。
+- [HOST_MODE_FLOW.md](HOST_MODE_FLOW.md) 记录宿主切换、控制路由和屏幕接管。
+- [docs/analysis](docs/analysis) 收录分阶段的分析和流程图。查阅文档里的源码行号时，使用文件名对应的版本标签。
+- [tools/ui-preview](tools/ui-preview) 可直接渲染当前固件源码的屏幕场景。预览工具的历史版本标记为 `ui-preview-v1` 至 `ui-preview-v4`。
 
 ## 编译
 
@@ -10,7 +19,7 @@
 pio run -e mpk4
 ```
 
-构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。默认入口在 `src/stock/main.cpp`。运行 `pio run -e bringup` 可编译原 BSP 的硬件自检示例。解压包的 `release/` 带有已编译版本。
+构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。默认入口在 `src/stock/main.cpp`。运行 `pio run -e bringup` 可编译原 BSP 的硬件自检示例。
 
 构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
 
@@ -94,14 +103,14 @@ int main()
 使用这次提供的 v1.43 原厂文件，对应用安装包进行离线校验。同一条命令也可把应用安装包换成 `stock`，检查原厂镜像。
 
 ```sh
-python tools/mpk4_flash.py flash release/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin"
+python tools/mpk4_flash.py flash .pio/build/mpk4/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin"
 ```
 
 上述命令是离线 dry run。需要实际试刷时，先退出音乐软件对 MIDI 端口的占用，然后使用同一个原厂文件。
 
 ```sh
 python -m pip install hidapi mido python-rtmidi
-python tools/mpk4_flash.py flash release/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin" --write
+python tools/mpk4_flash.py flash .pio/build/mpk4/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin" --write
 ```
 
 键盘的原厂 USB 更新模式也可通过断开 USB、按住 **SHIFT + UNDO** 再插线进入。更新会擦除应用区和预设区，需保留出厂固件自定义预设时，先用 OPEN MPK4 的工具导出。 [预设备份脚本](https://github.com/giusmarci/open-mpk4/blob/v1.0.0/tools/mpk4_backup.py)
@@ -118,5 +127,5 @@ python tools/mpk4_flash.py flash release/mpk4_app_package.bin --stock "AD41_ICYH
 
 ```sh
 python -m pip install unicorn pyelftools
-python tools/verify_replica.py "AD41_ICYH113M17_Y1-43_6043(1).bin" --build release
+python tools/verify_replica.py "AD41_ICYH113M17_Y1-43_6043(1).bin" --build .pio/build/mpk4
 ```

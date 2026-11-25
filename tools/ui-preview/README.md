@@ -4,15 +4,15 @@
 
 ## 运行
 
-需要 Python 3、Pillow 和支持 C++17 的电脑端编译器。Windows 可用 MSYS2 UCRT64 的 `g++`，确保能在当前终端找到。已有 Clang 时可传入 `--cxx clang++`。输入目录是解压后的复刻固件源码根目录，里面有 `src/stock` 和 `include`。整个过程可在无设备的环境运行。
+需要 Python 3、Pillow 和支持 C++17 的电脑端编译器。Windows 可用 MSYS2 UCRT64 的 `g++`，确保能在当前终端找到。已有 Clang 时可传入 `--cxx clang++`。输入目录是包含 `src/stock` 和 `include` 的复刻固件源码根目录。整个过程可在无设备的环境运行。
 
 ```sh
-python -m pip install -r requirements.txt
-python preview.py "../mpk4-v143-r23" --output "r23-preview.png" --frames "r23-frames"
-python preview.py "../mpk4-v143-r23" --group home --group hosts -o "r23-controls.png"
+python -m pip install -r tools/ui-preview/requirements.txt
+python tools/ui-preview/preview.py . --output "panel-preview.png" --frames "panel-frames"
+python tools/ui-preview/preview.py . --group home --group hosts -o "panel-controls.png"
 ```
 
-`--group` 可重复使用，省略时导出全部画面。`--frames` 把单图按场景名输出到指定目录。比较两版时，分别以同样的组参数运行，给各版指定不同的输出路径。
+在仓库根目录运行以上命令。`--group` 可重复使用，省略时导出全部画面。`--frames` 把单图按场景名输出到指定目录。比较两版时，分别以同样的组参数运行，给各版指定不同的输出路径。
 
 | 分组 | 覆盖 |
 | --- | --- |
@@ -27,6 +27,6 @@ python preview.py "../mpk4-v143-r23" --group home --group hosts -o "r23-controls
 
 ## 添加画面
 
-在 `capture.cpp` 对应组追加面板操作和 `group.shot()`。单图文件名和说明在这里一起定义，Python 自动读取。菜单用 `group.menu()` 遍历所有字段，指定需要抓取的编辑态。截图共用固件的 `Controller`、`drawPanel()` 和 `Display::Canvas`，拼图采用 2 倍最近邻放大，单图保留原始尺寸。压缩包的 `examples/` 有 r21 和 r23 的完整总览。
+在 `capture.cpp` 对应组追加面板操作和 `group.shot()`。单图文件名和说明在这里一起定义，Python 自动读取。菜单用 `group.menu()` 遍历所有字段，指定需要抓取的编辑态。截图共用固件的 `Controller`、`drawPanel()` 和 `Display::Canvas`，拼图采用 2 倍最近邻放大，单图保留原始尺寸。工具目录的 `examples/` 有 r21 和 r23 的完整总览。
 
 预览反映固件帧缓冲里的 RGB565 画面。宿主文字和状态由脚本模拟，实际 DAW／插件交互及 LCD 刷新观感需上板核对。
