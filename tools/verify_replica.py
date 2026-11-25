@@ -333,6 +333,7 @@ def check_controller(stock, image, exe):
     print(native("smoke"))
     print(native("host-smoke"))
     print(native("host-knob-handoff"))
+    print(native("daw-return-title"))
     print(native("global-effects"))
     print(native("panel-smoke"))
     print(native("host-row-clear"))

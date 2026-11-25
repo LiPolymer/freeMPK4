@@ -1035,7 +1035,6 @@ View Controller::view() const
     const int profile = hostProfile();
     if (screen_ == Screen::home && profile >= 0) {
         if (screenOwner_ == profile + 1) {
-            if (hostNameVisible_[profile] && hostNames_[profile][0]) name = hostNames_[profile].data();
             const auto& lines = hostLines_[profile];
             if (std::any_of(lines.begin(), lines.end(), [](const auto& line) { return line.paintOrder != 0; })) {
                 hostLines = &lines;
@@ -1044,6 +1043,9 @@ View Controller::view() const
             const auto& parameter = hostParameters_[profile][lastKnob_];
             if (static_cast<std::int32_t>(parameterExpires_ - now_) > 0 &&
                 (parameter.name[0] || parameter.value[0])) hostParameter = &parameter;
+            // The local DAW home uses the loaded program name until host content is drawn.
+            if ((selected_ != 0 || hostLines || hostParameter) &&
+                hostNameVisible_[profile] && hostNames_[profile][0]) name = hostNames_[profile].data();
         }
     }
     return {name, titles[static_cast<unsigned>(screen_)],

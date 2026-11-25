@@ -365,6 +365,65 @@ void hostKnobHandoff()
     std::puts("Host claims, explicit selection, panel toggles, release, all eight CCs and cross-port writes OK");
 }
 
+void dawReturnTitle()
+{
+    for (const unsigned cable : {2u, 3u}) {
+        for (const bool hostSelect : {false, true}) {
+            Controller c;
+            c.begin(defaults(), 0);
+            c.setUsb(true);
+            drawPanel(c.view());
+            const auto dawFrame = frame;
+
+            const Byte profile = cable == 2 ? 1 : 3;
+            hostCommand(c, 1, 0x1c, {2});
+            hostCommand(c, cable, 0x1c, {profile});
+            hostCommand(c, cable, 0x10, {0, 0, 'P', 'L', 'U', 'G', 'I', 'N'});
+            drawPanel(c.view());
+            assert(c.view().hostLines && frame != dawFrame);
+
+            // A title can arrive while DAW is in the background, before any DAW rows.
+            std::vector<Byte> title{2, 'g'};
+            title.resize(17, 0);
+            hostCommand(c, 1, 0x19, title);
+            if (hostSelect) hostCommand(c, 1, 0x1c, title);
+            else press(c, Button::daw, 10);
+            hostCommand(c, 1, 0x19, {2});
+            assert(c.selected() == 0 && !c.view().hostLines && !c.view().hostParameter);
+            drawPanel(c.view());
+            assert(std::string_view(c.view().name) == "DAW" && frame == dawFrame);
+
+            // The same handshake title is still used in a DAW parameter popup.
+            std::vector<Byte> parameters(128, 0);
+            parameters[0] = 'K';
+            parameters[64] = '1';
+            hostCommand(c, 1, 0x1d, parameters);
+            turn(c, InputKind::knob, 0, 1, 20);
+            assert(c.view().hostParameter && std::string_view(c.view().name) == "g");
+            c.advance(1520);
+            drawPanel(c.view());
+            assert(!c.view().hostParameter && frame == dawFrame);
+
+            hostCommand(c, 1, 0x10, {0, 0, 'D', 'A', 'W', ' ', 'O', 'N'});
+            drawPanel(c.view());
+            assert(c.view().hostText && std::string_view(c.view().hostText) == "DAW ON" && frame != dawFrame);
+            hostCommand(c, 1, 0x1c, {0});
+            drawPanel(c.view());
+            assert(!c.view().hostLines && frame == dawFrame);
+        }
+    }
+
+    Controller c;
+    auto renamed = defaults();
+    std::memcpy(renamed[0].bytes.data(), "Studio DAW", 11);
+    c.begin(renamed, 0);
+    c.setUsb(true);
+    assert(std::string_view(c.view().name) == "Studio DAW");
+    hostCommand(c, 2, 0x6d, {'X'});
+    assert(std::string_view(c.view().name) == "X");
+    std::puts("DAW return from SIC/NKS keeps the loaded slot title until host content arrives");
+}
+
 void panelSmoke()
 {
     for (unsigned cable : {1u, 3u}) {
@@ -1256,6 +1315,7 @@ int main(int argc, char** argv)
     if (command == "smoke") smoke();
     if (command == "host-smoke") hostSmoke();
     if (command == "host-knob-handoff") hostKnobHandoff();
+    if (command == "daw-return-title") dawReturnTitle();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();
     if (command == "host-mixed-rows") hostMixedRows();
