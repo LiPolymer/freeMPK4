@@ -213,11 +213,24 @@ void Controller::load(unsigned index, bool claimScreen)
     hostAutoSelectPending_ = false;
     if (index != selected_) {
         const int profile = hostProfile();
-        if (profile >= 0 && selected_ != 0) hostParameters_[profile].fill({});
+        if (profile >= 0 && selected_ != 0) {
+            hostParameters_[profile].fill({});
+            for (auto& line : hostLines_[profile]) line.textFromPreviousSelection = true;
+        }
         padMuteRoute_ = 0;
     }
     selected_ = index;
-    if (index == 1 || index == 15) preferNks_ = index == 15;
+    if (index == 1 || index == 15) {
+        const bool nks = index == 15;
+        if (nks != preferNks_) {
+            // A different plugin can send its title before its middle and footer rows.
+            // Keep text received while it was in the background, but don't replay older labels.
+            for (auto& line : hostLines_[hostProfile()]) {
+                if (line.textFromPreviousSelection) line.text.fill(0);
+            }
+        }
+        preferNks_ = nks;
+    }
     activateProgram(presets_[index]);
     const Byte profile = hostProfile() + 1;
     if (claimScreen) screenClaim_ = profile;

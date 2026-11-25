@@ -573,6 +573,7 @@ def check_controller(stock, image, exe):
     print(native("concurrent-hosts"))
     print(native("nks-knob-negotiation"))
     print(native("daw-screen-handoff"))
+    print(native("plugin-screen-handoff"))
     print(native("daw-return-title"))
     print(native("daw-knob-overlay"))
     print(native("claimed-control-overlays"))

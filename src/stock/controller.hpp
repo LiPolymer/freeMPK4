@@ -34,6 +34,7 @@ struct HostLine {
     Rgb565 foreground = 0xffff, background = 0;
     Byte font = 0, alignment = 0, paintOrder = 0;
     bool visible = false;
+    bool textFromPreviousSelection = false;
     std::uint32_t updatedAt = 0;
 
     int scale() const { return font >= 2 ? 2 : 1; }

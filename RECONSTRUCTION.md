@@ -1,4 +1,4 @@
-# MPK mini IV v1.43 复刻记录 r25
+# MPK mini IV v1.43 复刻记录 r26
 
 这版把原 BSP 的自检程序替换为可以独立编译的 MPK mini IV 应用。原厂镜像只用于验证，以及在本地打包时提供配套的 bootloader 与设备配置页。编译后的应用从自己的 C++ 源码运行。
 
@@ -69,6 +69,7 @@ USB 设备资料以 v1.43 启动后 RAM `0x20000724` 起的数据为准，Pad �
 - r23 将独立的宿主旋钮弹窗限定在 DAW 接管且目标旋钮有名称的情况。SIC／NKS 继续绘制宿主逐行下发的内容。按原厂镜像的面板输入与显示函数回放核对；真实宿主发包及多 Pad 压力并发的扫描顺序仍需实机核对。
 - r24 的屏幕字形来自提供的 QuestSquare 15px BDF，嵌入其中 95 个可打印 ASCII 字形。小字按原点阵绘制，大字按 2 倍放大。宽度计算使用 BDF 的字距，宿主行的覆盖判定按字体的实际高度重新计算。可用 `python tools/bdf_to_panel_font.py quest-square--QuestSquare-15px.bdf.gz src/stock/panel_font.hpp` 重建字形表。
 - r25 的屏幕字形换成提供的 Bitcount Single Regular 10px BDF。可打印 ASCII 的字框高 8 像素，1 倍用于小字，2 倍用于大字。沿用 r24 的字距和行覆盖计算。运行 `python tools/bdf_to_panel_font.py bitcount--BitcountSingle-Regular-10px.bdf.gz src/stock/panel_font.hpp` 可重建字形表。
+- r26 在 SIC 和 NKS 互换时丢弃目标集成上次选中期间留下且尚未更新的行文字。原厂回放确认重新接管会画出该集成自己的旧行。后台已经收到的行文本仍可绘制，DAW 原有缓存可以在匹配的 `0x19` 后恢复。
 - 宿主过长行在 1.5 秒后开始滚动，移动速度为每 100 ms 一像素。使用等宽字形时，滚动距离随复刻字宽计算。暂未取得出现问号时的实际报文，回归覆盖支持的 ASCII 和两种填充控制字节。
 - 面板 PWM 由 BSP 的 32 级亮度输出。首次点亮的墙钟时刻、灯光观感、Shift 的 Pad 实际颜色及其他组合操作的时序仍须上板对照。启动灯态模拟替代了 LCD、USB 与硬件完成信号。
 - 旋钮回归从 ADC 转角换算之后开始。BSP 在休眠唤醒时会量化第一个步进，实际旋转手感仍须上板对照。原厂少数菜单参数改动会另外发送 SysEx 通知，这轮对照旋钮本地调参及普通 CC 路由。运行中的 Tempo 可超过 127 BPM，预设写入仍沿用 r5 的单字节 BPM 限制。

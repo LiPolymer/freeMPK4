@@ -623,6 +623,48 @@ void dawReturnTitle()
     std::puts("DAW return from SIC/NKS keeps the loaded slot title until host content arrives");
 }
 
+void pluginScreenHandoff()
+{
+    for (const Byte cable : {2, 3}) {
+        const Byte profile = cable == 2 ? 1 : 3;
+        const Byte otherProfile = 4 - profile;
+        for (const bool viaDaw : {false, true}) {
+            Controller c;
+            c.begin(defaults(), cable == 2 ? 1 : 15);
+            c.setUsb(true);
+            hostCommand(c, cable, 0x1c, {profile});
+            hostCommand(c, cable, 0x10, {0, 1, 'O', 'L', 'D'});
+            hostCommand(c, cable, 0x10, {0, 2, 'O', 'L', 'D'});
+
+            hostCommand(c, 5 - cable, 0x2d, {otherProfile});
+            hostCommand(c, 5 - cable, 0x19, {otherProfile});
+            hostCommand(c, 5 - cable, 0x10, {0, 1, 'O', 'T', 'H', 'E', 'R'});
+            drawPanel(c.view());
+            const auto middle = frame.begin() + 16 * Display::width;
+            const auto bottom = frame.begin() + 32 * Display::width;
+            const auto middleBlank = [&] { return std::all_of(middle, bottom, [](auto pixel) { return pixel == 0; }); };
+            assert(!middleBlank());
+
+            hostCommand(c, cable, 0x10, {0, 2, 'F', 'R', 'E', 'S', 'H'});
+            if (viaDaw) hostCommand(c, 1, 0x2d, {0});
+            hostCommand(c, cable, 0x2d, {profile});
+            hostCommand(c, cable, viaDaw ? 0x1c : 0x19, {profile});
+            hostCommand(c, cable, 0x10, {0, 0, 'T', 'O', 'P'});
+            assert(c.view().hostLines && std::string_view((*c.view().hostLines)[2].text.data()) == "FRESH");
+            drawPanel(c.view());
+            assert(middleBlank());
+            // A style update alone cannot resurrect the prior text.
+            hostCommand(c, cable, 0x14, {0, 1, 1, 31, 63, 31, 0, 0, 0});
+            drawPanel(c.view());
+            assert(middleBlank());
+            hostCommand(c, cable, 0x10, {0, 1, 'N', 'E', 'W'});
+            drawPanel(c.view());
+            assert(!middleBlank());
+        }
+    }
+    std::puts("SIC/NKS handoffs retire prior displayed text and preserve newly buffered or received rows");
+}
+
 void dawKnobOverlay()
 {
     Controller c;
@@ -2041,6 +2083,7 @@ int main(int argc, char** argv)
     if (command == "concurrent-hosts") concurrentHosts();
     if (command == "nks-knob-negotiation") nksKnobNegotiation();
     if (command == "daw-screen-handoff") dawScreenHandoff();
+    if (command == "plugin-screen-handoff") pluginScreenHandoff();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "daw-knob-overlay") dawKnobOverlay();
     if (command == "claimed-control-overlays") claimedControlOverlays();

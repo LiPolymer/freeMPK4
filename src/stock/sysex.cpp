@@ -247,6 +247,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             auto& line = hostLines_[profile][payload[1]];
             line.font = payload[0];
             replaceHostText(line.text, payload + 2, size - 2);
+            line.textFromPreviousSelection = false;
             paintHostLine(profile, payload[1]);
             hostLabelRow_[profile] = payload[1];
             if (cable == activeHostCable()) {
@@ -299,6 +300,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         if (cable && size == 2 && payload[0] < 5 && payload[1] < 2) {
             auto& line = hostLines_[profile][payload[0]];
             line.text.fill(0);
+            line.textFromPreviousSelection = false;
             line.font = 2 * payload[1];
             paintHostLine(profile, payload[0]);
             if (cable == activeHostCable()) {
