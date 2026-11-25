@@ -30,7 +30,7 @@ static_assert(sizeof(PatternBank) == 401, "pattern bank flash record");
 struct HostLine {
     std::array<char, 33> text{};
     Rgb565 foreground = 0xffff, background = 0;
-    Byte font = 0, alignment = 0;
+    Byte font = 0, alignment = 0, paintOrder = 0;
     std::uint32_t updatedAt = 0;
 };
 
@@ -180,6 +180,8 @@ private:
     void hostFeedback(unsigned cable, const UsbMidiPacket& packet);
     void screenStatus(unsigned cable, Byte profile);
     void screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size);
+    HostLine& touchHostLine(unsigned profile, unsigned row);
+    void clearHostDisplay(unsigned profile);
     void refreshScreen();
     void notifyProgramChange();
     void button(unsigned index, bool down);
@@ -238,6 +240,7 @@ private:
     std::array<std::uint32_t, 128> arpEnds_{};
     std::array<Byte, 128> arpRatchet_{};
     std::array<std::array<char, 17>, 3> hostNames_{};
+    std::array<bool, 3> hostNameVisible_{};
     std::array<Byte, 3> hostLabelRow_{};
     std::array<std::array<HostLine, 5>, 3> hostLines_{};
     std::array<std::array<HostParameter, 8>, 3> hostParameters_{};

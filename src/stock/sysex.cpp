@@ -30,6 +30,16 @@ Rgb565 packed565(const Byte* p)
     return ((p[0] & 31) << 11) | ((p[1] & 63) << 5) | (p[2] & 31);
 }
 
+template<std::size_t N>
+void replaceHostText(std::array<char, N>& text, const Byte* data, unsigned size)
+{
+    const auto* end = data + std::min<std::size_t>(size, N - 1);
+    end = std::find(data, end, 0);
+    text.fill(0);
+    if (std::any_of(data, end, [](Byte ch) { return ch > ' ' && ch <= '~'; }))
+        std::copy(data, end, text.begin());
+}
+
 } // namespace
 
 void Controller::receive(const UsbMidiPacket& packet)
@@ -111,6 +121,22 @@ void Controller::refreshScreen()
     screenActivity_ = screenPing_ = clockTime_;
 }
 
+HostLine& Controller::touchHostLine(unsigned profile, unsigned row)
+{
+    auto& rows = hostLines_[profile];
+    auto& line = rows[row];
+    const auto previous = line.paintOrder;
+    Byte end = 0;
+    // Keep ranks 1–5 contiguous, with the newest paint drawn last on overlap.
+    for (auto& entry : rows) {
+        end = std::max(end, entry.paintOrder);
+        if (previous && entry.paintOrder > previous) --entry.paintOrder;
+    }
+    line.paintOrder = end + (previous == 0);
+    line.updatedAt = now_;
+    return line;
+}
+
 void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size)
 {
     const bool enable = command == 0x1c;
@@ -125,7 +151,10 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
 
     const Byte profile = payload[0];
     if (profile) {
-        if (size == 17) std::copy_n(payload + 1, 16, hostNames_[profile - 1].begin());
+        if (size == 17) {
+            std::copy_n(payload + 1, 16, hostNames_[profile - 1].begin());
+            hostNameVisible_[profile - 1] = true;
+        }
         if (profile == 3 && (enable || cable == 3)) nksAvailable_ = true;
         if (enable && selected_ != programForProfile[profile - 1])
             load(programForProfile[profile - 1], true);
@@ -135,7 +164,7 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
         }
     } else if (enable) {
         const Byte released = cable ? profileForCable[cable] + 1 : hostProfile() + 1;
-        if (released) hostLines_[released - 1].fill({});
+        if (released) clearHostDisplay(released - 1);
         if (screenOwner_ == released) screenOwner_ = 0;
         if (released == 3) {
             nksAvailable_ = false;
@@ -194,25 +223,24 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
-            auto& line = hostLines_[profile][payload[1]];
+            auto& line = touchHostLine(profile, payload[1]);
             line.font = payload[0];
-            const auto chars = std::min(size - 2, 32u);
-            std::copy_n(payload + 2, chars, line.text.begin());
-            line.text[chars] = 0;
-            line.updatedAt = now_;
+            replaceHostText(line.text, payload + 2, size - 2);
             hostLabelRow_[profile] = payload[1];
-            if (cable == activeHostCable()) refreshScreen();
+            if (cable == activeHostCable()) {
+                if (!line.text[0]) parameterExpires_ = now_;
+                refreshScreen();
+            }
         }
         break;
     case 0x11:
         if (cable && size == 2 && payload[0] < 5) {
             const auto colour = palette[payload[1]];
             constexpr std::uint32_t darkText[] = {0x33133108, 0x00000033, 0x05e02e00, 0x00866006};
-            auto& line = hostLines_[profile][payload[0]];
+            auto& line = touchHostLine(profile, payload[0]);
             line.foreground = (darkText[payload[1] / 32] >> (payload[1] % 32)) & 1 ? 0 : 0xffff;
             line.background = rgb565(colour >> 16, colour >> 8, colour);
             line.alignment = 1;
-            line.updatedAt = now_;
             if (cable == activeHostCable()) refreshScreen();
         }
         break;
@@ -234,21 +262,23 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     }
     case 0x14:
         if (cable && size == 9 && payload[0] <= 4 && payload[1] < 5 && payload[2] < 3) {
-            auto& line = hostLines_[profile][payload[1]];
+            auto& line = touchHostLine(profile, payload[1]);
             line.font = payload[0];
             line.alignment = payload[2];
             line.foreground = packed565(payload + 3);
             line.background = packed565(payload + 6);
-            line.updatedAt = now_;
             if (cable == activeHostCable()) refreshScreen();
         }
         break;
     case 0x15:
         if (cable && size == 2 && payload[0] < 5 && payload[1] < 2) {
-            auto& line = hostLines_[profile][payload[0]];
-            line.text[0] = 0;
+            auto& line = touchHostLine(profile, payload[0]);
+            line.text.fill(0);
             line.font = 2 * payload[1];
-            if (cable == activeHostCable()) refreshScreen();
+            if (cable == activeHostCable()) {
+                parameterExpires_ = now_;
+                refreshScreen();
+            }
         }
         break;
     case 0x19:
@@ -259,8 +289,8 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         if (cable && size == 128) {
             for (unsigned i = 0; i < 8; ++i) {
                 auto& parameter = hostParameters_[profile][i];
-                std::copy_n(payload + 8 * i, 8, parameter.name.begin());
-                std::copy_n(payload + 64 + 8 * i, 8, parameter.value.begin());
+                replaceHostText(parameter.name, payload + 8 * i, 8);
+                replaceHostText(parameter.value, payload + 64 + 8 * i, 8);
             }
         }
         break;

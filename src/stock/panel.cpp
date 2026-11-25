@@ -116,7 +116,7 @@ constexpr Button panelButtons[] = {Button::octaveDown, Button::octaveUp, Button:
 void drawPanel(const View& view)
 {
     Display::draw([&](Display::Canvas& canvas) {
-        canvas.clear(background);
+        canvas.clear(view.hostLines && !view.hostParameter ? 0 : background);
         if (view.hostParameter) {
             text(canvas, 7, 12, 1, label, view.name, 16);
             text(canvas, 7, 31, 1, accent, view.hostParameter->name.data());
@@ -124,10 +124,20 @@ void drawPanel(const View& view)
             return;
         }
         if (view.hostLines) {
-            constexpr auto rowHeight = Display::height / 5;
+            std::array<Byte, 5> order{};
+            unsigned countRows = 0;
             for (unsigned i = 0; i < view.hostLines->size(); ++i) {
+                const auto rank = (*view.hostLines)[i].paintOrder;
+                if (rank) {
+                    order[rank - 1] = i;
+                    ++countRows;
+                }
+            }
+            for (unsigned paint = 0; paint < countRows; ++paint) {
+                const int i = order[paint];
                 const auto& row = (*view.hostLines)[i];
                 const int scale = row.font >= 2 ? 2 : 1;
+                const int rowHeight = scale == 1 ? 16 : 24;
                 const auto count = static_cast<int>(std::strlen(row.text.data()));
                 const int width = count * 6 * scale;
                 const auto elapsed = view.now - row.updatedAt;

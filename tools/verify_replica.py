@@ -13,7 +13,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
 from unicorn.arm_const import (
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
-    UC_ARM_REG_R5, UC_ARM_REG_R6,
+    UC_ARM_REG_R3, UC_ARM_REG_R5, UC_ARM_REG_R6,
 )
 
 import mkimage
@@ -213,6 +213,29 @@ def check_screen_heartbeat(stock, pristine, image, native):
     print("Screen heartbeat, ownership timeout and host reacquisition regression passed")
 
 
+def check_host_row_geometry(stock, pristine, image):
+    fills = []
+
+    def capture_fill(machine, _address, _size, _user):
+        fills.append(tuple(machine.reg_read(reg) for reg in (UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)))
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hook = stock.hook_add(UC_HOOK_CODE, capture_fill, begin=0x0801D0AE, end=0x0801D0AE)
+    try:
+        for slot, cable, profile in ((1, 2, 1), (15, 3, 3)):
+            for layout, height in enumerate((16, 24)):
+                for row in range(5):
+                    messages = ((0x1C, profile), (0x14, 0, row, 1, 31, 63, 31, 0, 0, 31), (0x15, row, layout))
+                    reference_session(stock, pristine, image, slot,
+                                      [(cable, vendor_message(*message)) for message in messages])
+                    fills.clear()
+                    call(stock, 0x08010174)
+                    assert fills == [(row * height, height, 31)], (slot, layout, row, fills)
+    finally:
+        stock.hook_del(hook)
+    print("20 SIC and NKS erase bands match v1.43 starting rows, heights and retained background")
+
+
 def check_pitch(stock, pristine, native):
     stock.mem_write(RAM, pristine)
     cases = [(mode, 0, False, -1, 0) for mode in range(19)]
@@ -312,6 +335,7 @@ def check_controller(stock, image, exe):
     print(native("host-knob-handoff"))
     print(native("global-effects"))
     print(native("panel-smoke"))
+    print(native("host-row-clear"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))
     print(native("pattern-bank"))
@@ -353,6 +377,7 @@ def check_controller(stock, image, exe):
     print(f"{len(messages) + 5} wire-level SysEx comparisons match v1.43")
     check_host_sessions(stock, pristine, image, native)
     check_screen_heartbeat(stock, pristine, image, native)
+    check_host_row_geometry(stock, pristine, image)
     check_pitch(stock, pristine, native)
     check_repeat_grid(stock, native)
     check_arp_grid(stock, pristine, image, native)

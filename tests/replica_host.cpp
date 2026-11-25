@@ -459,6 +459,102 @@ void panelSmoke()
     std::puts("DAW/NKS framebuffer characters, Clock menu and temporary configuration OK");
 }
 
+void hostRowClear()
+{
+    for (const unsigned cable : {2u, 3u}) {
+        const Byte profile = cable == 2 ? 1 : 3;
+        Controller c;
+        c.begin(defaults(), cable == 2 ? 1 : 15);
+        c.setUsb(true);
+        std::vector<Byte> claim{profile, 'O', 'L', 'D', ' ', 'P', 'R', 'E', 'S', 'E', 'T'};
+        claim.resize(17, ' ');
+        hostCommand(c, cable, 0x1c, claim);
+        const auto render = [&] { drawPanel(c.view()); return frame; };
+
+        std::vector<Byte> longRow{0, 2};
+        longRow.resize(34, 'M');
+        hostCommand(c, cable, 0x10, longRow);
+        const auto full = render();
+        hostCommand(c, cable, 0x10, {0, 2, 'X'});
+        const auto shortText = render();
+        assert(full != shortText);
+        hostCommand(c, cable, 0x10, {0, 2});
+        const auto blank = render();
+        assert(blank != shortText && std::all_of(blank.begin(), blank.end(), [&](auto pixel) {
+            return pixel == blank.front();
+        }));
+
+        hostCommand(c, cable, 0x10, {0, 2, 'X', 'Y'});
+        hostCommand(c, cable, 0x15, {2, 0});
+        assert(render() == blank);
+        hostCommand(c, cable, 0x10, {0, 2, 'X'});
+        assert(render() == shortText);
+        hostCommand(c, cable, 0x10, {0, 2, 0x00, 'Y'});
+        assert(render() == blank);
+        hostCommand(c, cable, 0x10, {0, 2, ' ', 0x7f});
+        assert(render() == blank);
+        hostCommand(c, cable, 0x1c, claim);
+        assert(render() == blank);
+
+        // A 24-pixel clear on row 1 covers a 16-pixel text row at y=32.
+        hostCommand(c, cable, 0x10, {0, 0, 'K', 'E', 'E', 'P'});
+        const auto preserved = render();
+        hostCommand(c, cable, 0x10, {0, 2, 'O', 'L', 'D'});
+        assert(render() != preserved);
+        hostCommand(c, cable, 0x15, {1, 1});
+        assert(render() == preserved);
+        hostCommand(c, cable, 0x10, {0, 2, 'N', 'E', 'W'});
+        assert(render() != preserved);
+
+        std::vector<Byte> parameters(128, ' ');
+        std::memcpy(parameters.data(), "Old knob", 8);
+        std::memcpy(parameters.data() + 64, "50%", 3);
+        hostCommand(c, cable, 0x1d, parameters);
+        turn(c, InputKind::knob, 0, 1, 10);
+        assert(c.view().hostParameter);
+        hostCommand(c, cable, 0x15, {2, 0});
+        assert(!c.view().hostParameter);
+
+        hostCommand(c, cable, 0x1d, std::vector<Byte>(128, ' '));
+        turn(c, InputKind::knob, 0, 1, 11);
+        assert(!c.view().hostParameter);
+        hostCommand(c, cable, 0x1d, parameters);
+
+        hostCommand(c, cable, 0x10, {0, 4, 'O', 'L', 'D'});
+        press(c, Button::daw, 20);
+        hostCommand(c, cable, 0x10, {0, 0, 'N', 'E', 'W'}); // prefill before claiming
+        hostCommand(c, cable, 0x1c, {profile});
+        assert(c.view().hostLines);
+        assert(std::string_view((*c.view().hostLines)[0].text.data()) == "NEW");
+        assert(!(*c.view().hostLines)[4].text[0]);
+        assert(std::string_view(c.view().name) == (cable == 2 ? "PLUGIN" : "NKS"));
+        turn(c, InputKind::knob, 0, 1, 21);
+        assert(!c.view().hostParameter);
+        hostCommand(c, cable, 0x1c, {0});
+        hostCommand(c, cable, 0x1c, {profile});
+        assert(!c.view().hostLines);
+
+        for (const Byte layout : {0, 1}) {
+            const int height = layout ? 24 : 16;
+            for (Byte row = 0; row < 5; ++row) {
+                Controller coloured;
+                coloured.begin(defaults(), cable == 2 ? 1 : 15);
+                coloured.setUsb(true);
+                hostCommand(coloured, cable, 0x1c, {profile});
+                hostCommand(coloured, cable, 0x10, {0, row, 'X'});
+                hostCommand(coloured, cable, 0x14, {0, row, 1, 31, 63, 31, 0, 0, 31});
+                hostCommand(coloured, cable, 0x15, {row, layout});
+                drawPanel(coloured.view());
+                for (unsigned pixel = 0; pixel < frame.size(); ++pixel) {
+                    const int y = pixel / Display::width;
+                    assert(frame[pixel] == (y >= row * height && y < (row + 1) * height ? 0x1f00 : 0));
+                }
+            }
+        }
+    }
+    std::puts("SIC and NKS row replacement, erase, layering, popup and session reset OK");
+}
+
 void buttonLights()
 {
     Controller c;
@@ -750,6 +846,8 @@ void hostHeartbeat()
     }
     assert(!c.view().hostLines);
     hostCommand(c, 1, 0x1c, {2});
+    assert(!c.view().hostLines);
+    hostCommand(c, 1, 0x10, {0, 1, 'N', 'E', 'W'});
     assert(c.view().hostLines);
 }
 
@@ -1109,6 +1207,7 @@ int main(int argc, char** argv)
     if (command == "host-smoke") hostSmoke();
     if (command == "host-knob-handoff") hostKnobHandoff();
     if (command == "panel-smoke") panelSmoke();
+    if (command == "host-row-clear") hostRowClear();
     if (command == "button-lights") buttonLights();
     if (command == "startup-lights") startupLights();
     if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));

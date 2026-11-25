@@ -150,8 +150,7 @@ void Controller::setUsb(bool online)
     for (auto& message : incoming_) message.size = 0;
     hostPadColours_.fill({});
     hostNames_.fill({});
-    hostLines_.fill({});
-    hostParameters_.fill({});
+    for (unsigned profile = 0; profile < hostLines_.size(); ++profile) clearHostDisplay(profile);
     hostButtons_.fill({});
     hostPadModes_.fill(6);
     screenOwner_ = padMuteRoute_ = 0;
@@ -206,6 +205,8 @@ void Controller::load(unsigned index, bool claimScreen)
 {
     if (index >= presets_.size()) return;
     if (index != selected_) {
+        const int profile = hostProfile();
+        if (profile >= 0) clearHostDisplay(profile);
         screenOwner_ = 0;
         padMuteRoute_ = 0;
     }
@@ -1007,6 +1008,14 @@ int Controller::hostProfile() const
     return -1;
 }
 
+void Controller::clearHostDisplay(unsigned profile)
+{
+    hostLines_[profile].fill({});
+    hostParameters_[profile].fill({});
+    hostLabelRow_[profile] = 0;
+    hostNameVisible_[profile] = false;
+}
+
 View Controller::view() const
 {
     constexpr const char* titles[] = {"", "Load Program", "Save To", "Program Edit", "Pad Edit", "Knob Edit",
@@ -1026,9 +1035,9 @@ View Controller::view() const
     const int profile = hostProfile();
     if (screen_ == Screen::home && profile >= 0) {
         if (screenOwner_ == profile + 1) {
-            if (hostNames_[profile][0]) name = hostNames_[profile].data();
+            if (hostNameVisible_[profile] && hostNames_[profile][0]) name = hostNames_[profile].data();
             const auto& lines = hostLines_[profile];
-            if (std::any_of(lines.begin(), lines.end(), [](const auto& line) { return line.text[0]; })) {
+            if (std::any_of(lines.begin(), lines.end(), [](const auto& line) { return line.paintOrder != 0; })) {
                 hostLines = &lines;
                 hostText = lines[hostLabelRow_[profile]].text.data();
             }
@@ -1507,6 +1516,7 @@ void Controller::advance(std::uint32_t now, std::uint32_t ticks)
         if (ticks - screenActivity_ > 350000) {
             screenStatus(cable, 0);
             screenOwner_ = 0;
+            clearHostDisplay(profile);
         }
     }
     advanceButtonLights();
