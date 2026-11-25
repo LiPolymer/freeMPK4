@@ -1216,6 +1216,59 @@ void startupLights()
     }
 }
 
+void encoderRouting()
+{
+    for (const unsigned slot : {0u, 1u, 2u, 15u}) {
+        Controller c;
+        c.begin(defaults(), slot);
+        c.setUsb(true);
+        unsigned now = 0;
+        const auto edge = [&](bool down) {
+            button(c, Button::encoder, down, ++now);
+            for (const auto& packet : readUsb(c)) {
+                if ((packet[0] & 15) == 11 && packet[1] == 0xb0 && packet[2] == 13)
+                    std::printf("%02x%02x%02x%02x", packet[0], packet[1], packet[2], packet[3]);
+            }
+            std::puts("|");
+            assert(!c.dinOutput());
+        };
+        const auto menu = [&](Button shortcut, Screen page) {
+            button(c, Button::shift, true, ++now);
+            press(c, shortcut, ++now);
+            button(c, Button::shift, false, ++now);
+            assert(c.view().screen == page);
+            clear(c);
+        };
+
+        edge(true);
+        edge(false);
+
+        edge(true);
+        menu(Button::loop, Screen::global);
+        edge(false); // A host press still releases after opening a menu.
+        edge(true);
+        assert(c.view().editing);
+        edge(false);
+        edge(true);
+        assert(!c.view().editing);
+        edge(false);
+
+        menu(Button::arp, Screen::arp);
+        edge(true);
+        assert(c.view().editing);
+        press(c, Button::daw, ++now);
+        assert(c.view().screen == Screen::home);
+        edge(false);
+
+        menu(Button::daw, Screen::load);
+        edge(true);
+        assert(c.view().screen == Screen::home && c.selected() == slot);
+        edge(false); // Confirming Load returns home before releasing the encoder.
+        edge(true);
+        edge(false);
+    }
+}
+
 std::string menuValue(const View& view)
 {
     if (view.displayValue) return view.displayValue;
@@ -2130,6 +2183,7 @@ int main(int argc, char** argv)
     if (command == "transport-lights") transportLights();
     if (command == "transport-controls") transportControls();
     if (command == "startup-lights") startupLights();
+    if (command == "encoder-routing") encoderRouting();
     if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));
     if (command == "local-menu" && argc == 3) localMenu(argv[2]);
     if (command == "preset-menus" && argc == 3) presetMenus(std::atoi(argv[2]));

@@ -14,7 +14,7 @@ constexpr auto dawPort = 1u;
 constexpr auto pluginPort = 2u;
 constexpr auto dinPort = 4u;
 constexpr Byte buttonControls[] = {0xff, 0xff, 0xff, 0xff, 0xff, 82, 0xff, 0xff,
-    12, 80, 81, 17, 0xff, 73, 13, 0xff, 74, 76, 77, 78};
+    12, 80, 81, 17, 0xff, 73, 0xff, 0xff, 74, 76, 77, 78};
 constexpr Byte buttonFeedbackNotes[] = {0xff, 0xff, 0xff, 0xff, 0xff, 82, 0xff, 0xff,
     0xff, 80, 81, 17, 0xff, 73, 0xff, 0xff, 74, 76, 77, 78};
 constexpr unsigned steadyPercent[] = {10, 25, 50, 65, 75, 90, 100};
@@ -748,6 +748,16 @@ void Controller::button(unsigned index, bool down)
     if (index >= heldButtons_.size()) return;
     using B = Button;
     const auto key = static_cast<B>(index);
+    if (key == B::encoder) {
+        // Stock latches the press's destination even if a menu closes before release.
+        if (down) {
+            encoderCcHeld_ = screen_ == Screen::home;
+            if (!encoderCcHeld_) enter();
+        }
+        if (encoderCcHeld_) buttonCc(13, down);
+        if (!down) encoderCcHeld_ = false;
+        return;
+    }
     const bool loop = key == B::loop;
     if (loop && down) loopShortcut_ = shift_;
     if (index < sizeof buttonControls && buttonControls[index] < 128 && (!loop || !loopShortcut_))
@@ -830,7 +840,6 @@ void Controller::button(unsigned index, bool down)
         else if (screen_ != Screen::home) show(Screen::home);
         else load(selected_ == 1 || selected_ == 15 ? 0 : pluginProgram());
         break;
-    case B::encoder: enter(); break;
     case B::loop:
         if (loopShortcut_) show(Screen::global);
         break;

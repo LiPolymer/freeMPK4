@@ -77,6 +77,63 @@ def check_usb(stock, firmware, symbols, image):
     print("Compiled USB device/config/HID/11 strings and 128 RGB entries match v1.43")
 
 
+def check_compiled_undo(stock, firmware, symbols, image):
+    # Exercise the actual ARM BSP's shift-register bytes with DMA completion modeled.
+    undo = 13
+    undo_pin = stock.mem_read(RAM + 11 * 32, 1)[0]
+    assert undo_pin == 0x24 and firmware.mem_read(symbols["BTN_LEDS"] + undo * 2, 1)[0] == undo_pin
+    peripheral_pages = (0x40000000, 0x40013000, 0x40020000, 0x40026000)
+    for page in peripheral_pages:
+        firmware.mem_map(page, 0x2000)
+    pristine = bytes(firmware.mem_read(RAM, 0x18000))
+
+    def run(function, *args):
+        return call(firmware, symbols[function], *args)
+
+    def undo_duty():
+        firmware.mem_write(symbols["led_only"], b"\x01")
+        firmware.mem_write(0x40026000, struct.pack("<I", 1 << 9))  # DMA1 channel 3 complete
+        lit = 0
+        for phase in range(32):
+            firmware.mem_write(symbols["led_phase"], b"\x00")
+            firmware.mem_write(symbols["led_frame"], bytes((phase,)))
+            for _ in range(5):
+                run("TMR3_GLOBAL_IRQHandler")
+            encoded = firmware.mem_read(symbols["led_tx"] + undo_pin // 8, 1)[0]
+            lit += not (encoded & (1 << (undo_pin % 8)))
+        return lit
+
+    controller = symbols["_ZN12_GLOBAL__N_110controllerE"]
+    presets = symbols["_ZN12_GLOBAL__N_17presetsE"]
+    packet = RAM + 0x17500
+    midi = "_ZN4mpk45stock10Controller7receiveERKSt5arrayIhLj4EE"
+    repaint = "_ZN4mpk45stock12updateLightsERKNS0_10ControllerE"
+    try:
+        run("_ZN4mpk45stock16initializeLightsEv")
+        assert undo_duty() == 2
+        for slot, cable in ((0, 1), (1, 2), (2, 0), (15, 3)):
+            firmware.mem_write(RAM, pristine)
+            for index in range(16):
+                start = 0x3d000 + index * 512
+                firmware.mem_write(presets + 275 * index, image[start:start + 275])
+            run("_ZN4mpk45stock10Controller5beginERKSt5arrayINS0_7ProgramELj16EEj", controller, presets, slot)
+            run("_ZN4mpk45stock10Controller6setUsbEb", controller, 1)
+            run(repaint, controller)
+            levels = [undo_duty()]
+            for port, status, velocity in ((cable, 0x96, 127), (cable, 0x80, 64),
+                                           ((cable + 1) % 4, 0x96, 127), (cable, 0x90, 127)):
+                firmware.mem_write(packet, bytes((port << 4 | status >> 4, status, 73, velocity)))
+                run(midi, controller, packet)
+                run(repaint, controller)
+                levels.append(undo_duty())
+            assert levels == [2, 32, 0, 0, 3], (slot, levels)
+    finally:
+        firmware.mem_write(RAM, pristine)
+        for page in peripheral_pages:
+            firmware.mem_unmap(page, 0x2000)
+    print("Compiled Undo pin 0x24 and PWM frames verified at boot and after feedback in four profiles")
+
+
 def reference_session(stock, pristine, image, slot, messages, display=None, configured=False):
     stock.mem_write(RAM, pristine)
     start = 0x3D000 + slot * 0x200
@@ -672,6 +729,7 @@ def check_controller(stock, image, exe):
     check_startup_lights(stock, pristine, image, native)
     check_transport_lights(stock, pristine, image, native)
     check_transport_controls(stock, pristine, native)
+    check_encoder_routing(stock, pristine, image, native)
     check_menu_controls(stock, pristine, image, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
@@ -1025,6 +1083,51 @@ def check_transport_controls(stock, pristine, native):
     print(f"{len(expected)} transport key edges match v1.43 across all 16 slots, on USB and MIDI DIN")
 
 
+def check_encoder_routing(stock, pristine, image, native):
+    sent = []
+    expected = []
+
+    def skip(machine, address, size, user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def send_cc(machine, address, size, user):
+        cable, channel, cc, value = (machine.reg_read(reg) for reg in
+                                    (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+        if cc == 13:
+            sent.append(bytes((cable << 4 | 11, 0xb0 | channel, cc, value)))
+        skip(machine, address, size, user)
+
+    # Each tuple gives the page at the physical press and release. Changing pages
+    # between edges models closing Arp, confirming Load, or opening Global while held.
+    scenarios = ((4, 4), (4, 20), (20, 20), (20, 20), (15, 4), (10, 4), (4, 4))
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x08012024, 0x0801B2E2)]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, send_cc, begin=0x0800C2B6, end=0x0800C2B6))
+    try:
+        for slot in (0, 1, 2, 15):
+            stock.mem_write(RAM, pristine)
+            start = 0x3D000 + slot * 512
+            stock.mem_write(RAM + 0xF900, image[start:start + 275])
+            stock.mem_write(RAM + 0xFD14, image[0x3A000:0x3A019])
+            stock.mem_write(RAM + 0x105CC, bytes((slot,)))
+            stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
+            stock.mem_write(RAM + 0x105B2, b"\x01")
+            for press_page, release_page in scenarios:
+                for page, function in ((press_page, 0x0801F87A), (release_page, 0x0801FE7C)):
+                    stock.mem_write(RAM + 0x105E0, bytes((page,)))
+                    sent.clear()
+                    call(stock, function, 14)
+                    expected.append(b"".join(sent).hex() + "|")
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_write(RAM, pristine)
+
+    actual = native("encoder-routing").splitlines()
+    assert actual == expected, (actual, expected)
+    print(f"{len(expected)} navigation encoder edges match v1.43, including release across page changes")
+
+
 def check_menu_controls(stock, pristine, image, native):
     screen = RAM + 0x105E0
     edit = RAM + 0x105E4
@@ -1224,6 +1327,7 @@ def main():
                 firmware.mem_write(segment["p_vaddr"], segment.data())
 
     check_usb(stock, firmware, sym, image)
+    check_compiled_undo(stock, firmware, sym, image)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / ("replica.exe" if os.name == "nt" else "replica")
         sources = ("src/stock/controller.cpp", "src/stock/program.cpp", "src/stock/sysex.cpp",

@@ -325,6 +325,7 @@ private:
     bool pedalKnown_ = false, pedalHigh_ = false, arpHeld_ = false, repeatHeld_ = false;
     std::uint32_t arpPress_ = 0, repeatPress_ = 0;
     bool arpHoldUsed_ = false, repeatHoldUsed_ = false;
+    bool encoderCcHeld_ = false;
     bool temporaryMenu_ = false, octaveFlashing_ = false, tapFlashing_ = false;
     bool arpFlashing_ = false, repeatFlashing_ = false;
     GlobalSettings globals_, savedGlobals_;
