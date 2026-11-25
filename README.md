@@ -118,12 +118,13 @@ int main()
 python tools/mpk4_flash.py flash .pio/build/mpk4/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin"
 ```
 
-上述命令是离线 dry run。需要实际试刷时，先退出音乐软件对 MIDI 端口的占用，然后使用同一个原厂文件。
+上述命令只做离线校验。实际刷写前先退出占用 MIDI 端口的音乐软件，再用同一个原厂文件运行下面的命令。`--write` 会在探测到更新模式后直接擦写。PlatformIO 的 `upload` 目标也会传入 `--write`。
 
 ```sh
-python -m pip install hidapi mido python-rtmidi
 python tools/mpk4_flash.py flash .pio/build/mpk4/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin" --write
 ```
+
+实际刷写和 `probe` 使用 HID，缺少 `hidapi` 时会尝试通过当前 Python 的 pip 安装。从运行中的固件切入更新模式时，Windows 直连 Kernel Streaming MIDI 输出，其他平台使用 Mido 和 python-rtmidi，缺失时同样尝试安装。
 
 键盘的原厂 USB 更新模式也可通过断开 USB、按住 **SHIFT + UNDO** 再插线进入。更新会擦除应用区和预设区，需保留出厂固件自定义预设时，先用 OPEN MPK4 的工具导出。 [预设备份脚本](https://github.com/giusmarci/open-mpk4/blob/v1.0.0/tools/mpk4_backup.py)
 
