@@ -173,7 +173,7 @@ int main()
             }
         }
         while (const auto* midi = controller.dinOutput()) {
-            const auto n = Controller::midiLength((*midi)[0]);
+            const auto n = usb_midi::payloadSize((*midi)[0]);
             if (!DinMidi::write(midi->data() + 1, n)) break;
             controller.popDin();
         }

@@ -1635,7 +1635,7 @@ void knobEditNotice(unsigned slot, unsigned knob, unsigned field, bool online, i
     turn(c, InputKind::encoder, 0, delta, 16);
     for (const auto& packet : readUsb(c)) {
         std::printf("%u ", packet[0] >> 4);
-        for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
+        for (unsigned i = 0; i < usb_midi::payloadSize(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
         std::puts("");
     }
 }
@@ -1830,7 +1830,7 @@ void hostHeartbeat()
         c.advance(now);
         for (const auto& packet : readUsb(c)) {
             assert(packet[0] >> 4 == 1);
-            for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
+            for (unsigned i = 0; i < usb_midi::payloadSize(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
         }
         std::puts("|");
     }
@@ -2298,7 +2298,7 @@ int main(int argc, char** argv)
         }
         while (dump.active()) {
             const auto packet = dump.packet(frame.data());
-            for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
+            for (unsigned i = 0; i < usb_midi::payloadSize(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
             dump.commitPacket();
         }
         std::puts("");
@@ -2313,7 +2313,7 @@ int main(int argc, char** argv)
         sendSysex(controller, cable, parseHex(argv[4]));
         for (const auto& packet : readUsb(controller)) {
             assert((packet[0] >> 4) == cable);
-            for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
+            for (unsigned i = 0; i < usb_midi::payloadSize(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
         }
         std::puts("");
     }
@@ -2334,7 +2334,7 @@ int main(int argc, char** argv)
             for (unsigned cable = 0; cable < 4; ++cable) {
                 for (const auto& packet : packets) {
                     if ((packet[0] >> 4) != cable) continue;
-                    for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i)
+                    for (unsigned i = 0; i < usb_midi::payloadSize(packet[0]); ++i)
                         std::printf("%02x", packet[i + 1]);
                 }
                 std::putchar('|');

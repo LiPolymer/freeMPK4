@@ -125,7 +125,6 @@ public:
     void popUsb();
     const UsbMidiPacket* dinOutput() const;
     void popDin();
-    static unsigned midiLength(Byte cin);
 
     View view() const;
     std::uint32_t padRgb(unsigned index) const;

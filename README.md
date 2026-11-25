@@ -31,7 +31,7 @@ pio run -e mpk4
 
 构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。默认入口在 `src/firmware/main.cpp`。运行 `pio run -e bringup` 可编译 `src/bringup/main.cpp` 的硬件自检。两个环境共用 `lib/mpk4-bsp/` 本地库。
 
-构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
+构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。BSP 使用工程提供的链接分区和 `FW_VERSION_BCD`，后者由 `scripts/build.py` 从环境配置生成。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
 
 ## 使用
 
@@ -82,6 +82,7 @@ int main()
 | `Leds` | Pad RGB、按钮灯和节拍提示。亮度范围 0–32。 |
 | `Display` | 160 × 80 RGB565。单个 25 KiB DMA 帧缓冲。`draw()` 返回 `false` 时，调用方可下一轮重试。Canvas 仅在回调期间有效。屏幕导出可以读取原始传输字序的只读帧缓冲。 |
 | `UsbMidi` | USB MIDI 1.0 收发，支持主机到设备 5 条线缆、设备到主机 4 条及厂商 HID 模式探测。应用定期排空 `UsbMidi::read()`，可响应现有刷写器进入更新模式的 SysEx。 |
+| `mpk4/usb_midi.hpp` | USB MIDI 事件封包、按 CIN 取消息长度和 SysEx 分片头，供应用和屏幕导出共用。 |
 | `DinMidi` | 31,250 baud DIN MIDI OUT。发送路径在定时器服务中。队列满时 `write()` 返回 `false`，调用方决定重试。 |
 | `MidiClock` | BSP 的 24 PPQN 节拍接口，可选转发至 DIN 或供 LED 节拍提示使用。复刻应用由自己的 96 PPQN 演奏调度器驱动。 |
 | `mpk4/storage.h` | Flash 槽的字节记录读写与提交。应用选择数据布局、槽号和允许擦写的空闲时机。 |

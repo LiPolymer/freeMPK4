@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "controller.hpp"
+#include "mpk4/bsp.hpp"
 
 #include <algorithm>
 
@@ -9,10 +9,10 @@ namespace mpk4::stock {
 
 class ScreenDump {
 public:
-    void start(int request, Byte device)
+    void start(int request, std::uint8_t device)
     {
-        cable_ = static_cast<Byte>(request >> 8);
-        command_ = static_cast<Byte>(request);
+        cable_ = static_cast<std::uint8_t>(request >> 8);
+        command_ = static_cast<std::uint8_t>(request);
         device_ = device;
         row_ = offset_ = 0;
         active_ = true;
@@ -26,8 +26,7 @@ public:
     UsbMidiPacket packet(const std::uint16_t* words) const
     {
         const auto left = totalSize() - offset_;
-        const auto cin = left > 3 ? 4 : 4 + left;
-        UsbMidiPacket packet{static_cast<Byte>((cable_ << 4) | cin)};
+        auto packet = usb_midi::sysexFragment(cable_, left);
         for (unsigned i = 0; i < 3 && i < left; ++i)
             packet[i + 1] = byteAt(offset_ + i, words);
         return packet;
@@ -48,28 +47,28 @@ private:
     unsigned pixelSize() const { return Display::width * rows() * 3; }
     unsigned totalSize() const { return pixelSize() + 16; }
 
-    Byte byteAt(unsigned offset, const std::uint16_t* words) const
+    std::uint8_t byteAt(unsigned offset, const std::uint16_t* words) const
     {
         const auto payloadLength = pixelSize() + 8;
         constexpr auto width = Display::width;
-        const Byte header[] = {0xf0, 0x47, device_, 0x5d, command_,
-            static_cast<Byte>(payloadLength >> 7), static_cast<Byte>(payloadLength & 127),
-            0, 0, static_cast<Byte>(row_ >> 7), static_cast<Byte>(row_ & 127),
-            width >> 7, width & 127, static_cast<Byte>(rows() >> 7), static_cast<Byte>(rows() & 127)};
+        const std::uint8_t header[] = {0xf0, 0x47, device_, 0x5d, command_,
+            static_cast<std::uint8_t>(payloadLength >> 7), static_cast<std::uint8_t>(payloadLength & 127),
+            0, 0, static_cast<std::uint8_t>(row_ >> 7), static_cast<std::uint8_t>(row_ & 127),
+            width >> 7, width & 127, static_cast<std::uint8_t>(rows() >> 7), static_cast<std::uint8_t>(rows() & 127)};
         if (offset < sizeof header) return header[offset];
         if (offset + 1 == totalSize()) return 0xf7;
         const auto index = offset - sizeof header;
         const auto pixel = words[row_ * width + index / 3];
         const auto colour = static_cast<std::uint16_t>((pixel >> 8) | (pixel << 8));
         switch (index % 3) {
-        case 0: return static_cast<Byte>(colour >> 11);
-        case 1: return static_cast<Byte>((colour >> 5) & 63);
-        default: return static_cast<Byte>(colour & 31);
+        case 0: return static_cast<std::uint8_t>(colour >> 11);
+        case 1: return static_cast<std::uint8_t>((colour >> 5) & 63);
+        default: return static_cast<std::uint8_t>(colour & 31);
         }
     }
 
     unsigned row_ = 0, offset_ = 0;
-    Byte cable_ = 0, command_ = 0, device_ = 0;
+    std::uint8_t cable_ = 0, command_ = 0, device_ = 0;
     bool active_ = false;
 };
 

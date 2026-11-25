@@ -46,7 +46,7 @@ void Controller::receive(const UsbMidiPacket& packet)
 {
     const unsigned cable = packet[0] >> 4;
     const unsigned cin = packet[0] & 15;
-    const auto length = midiLength(cin);
+    const auto length = usb_midi::payloadSize(packet[0]);
     if (!length || cable >= UsbMidi::hostToDeviceCables) return;
     if (cable == dinCable || (cable == 0 && !globals_.din)) {
         auto out = packet;
@@ -92,8 +92,7 @@ void Controller::sysexBytes(unsigned cable, const Byte* data, unsigned n)
     if (!usbOnline_ || usb_.free() < (n + 2) / 3) return;
     for (unsigned offset = 0; offset < n; offset += 3) {
         const unsigned left = n - offset;
-        const unsigned cin = left > 3 ? 4 : left + 4;
-        UsbMidiPacket packet{static_cast<Byte>((cable << 4) | cin), 0, 0, 0};
+        auto packet = usb_midi::sysexFragment(cable, left);
         std::copy_n(data + offset, std::min(left, 3u), packet.begin() + 1);
         usb_.push(packet);
     }

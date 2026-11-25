@@ -169,16 +169,9 @@ int Controller::takeScreenRequest()
     return request;
 }
 
-unsigned Controller::midiLength(Byte cin)
-{
-    constexpr Byte lengths[] = {0, 0, 2, 3, 3, 1, 2, 3, 3, 3, 3, 3, 2, 2, 3, 1};
-    return lengths[cin & 15];
-}
-
 void Controller::send(unsigned cable, Byte status, int first, int second)
 {
-    const Byte cin = status >= 0xf8 ? 0x0f : status >> 4;
-    const UsbMidiPacket packet{static_cast<Byte>((cable << 4) | cin), status, seven(first), seven(second)};
+    const auto packet = usb_midi::packet(cable, status >> 4, status, seven(first), seven(second));
     if (cable == dinPort) din_.push(packet);
     else if (usbOnline_) usb_.push(packet);
 }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "mpk4/usb_midi.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -136,9 +138,6 @@ private:
     static std::uint16_t* acquire();
     static void present();
 };
-
-// USB-MIDI 1.0 event packet: cable/CIN, then up to three MIDI bytes.
-using UsbMidiPacket = std::array<std::uint8_t, 4>;
 
 class UsbMidi {
 public:
