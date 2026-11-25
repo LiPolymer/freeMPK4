@@ -31,6 +31,7 @@ struct HostLine {
     std::array<char, 33> text{};
     Rgb565 foreground = 0xffff, background = 0;
     Byte font = 0, alignment = 0;
+    std::uint32_t updatedAt = 0;
 };
 
 struct HostParameter {
@@ -43,9 +44,12 @@ struct View {
     const char* parameter;
     const char* displayValue;
     const char* hostText;
+    const char* previousParameter;
+    const char* nextParameter;
     int value;
     int octave, bank, tempo, slot;
     bool editing, external, sustain;
+    std::uint32_t now;
     const std::array<HostLine, 5>* hostLines;
     const HostParameter* hostParameter;
 };
@@ -83,7 +87,7 @@ public:
 
     View view() const;
     std::uint32_t padRgb(unsigned index) const;
-    unsigned buttonLight(Button button) const;
+    unsigned buttonLight(Button button, bool secondColour = false) const;
     unsigned selected() const { return selected_; }
     unsigned keyboardCurve() const { return keyCurve_; }
     int pendingSave() const;
@@ -137,6 +141,12 @@ private:
         const char* const* choices;
     };
 
+    struct ButtonFeedback {
+        Byte mode = 0xff, level = 0;
+        bool rising = false;
+        std::uint32_t cycle = 0, step = 0, interval = 0;
+    };
+
     void load(unsigned index);
     void activateProgram(const Program& program);
     void save(unsigned index);
@@ -145,7 +155,7 @@ private:
     void enter();
     void selectPattern(unsigned index);
     void loadPattern(unsigned index);
-    Setting setting() const;
+    Setting setting(unsigned field) const;
     unsigned settingCount() const;
     bool editable() const;
 
@@ -178,6 +188,8 @@ private:
     Notes mappedNotes(unsigned index, Byte velocity) const;
     void knob(unsigned index, int delta);
     void changeOctave(int delta);
+    void setClockSource(Byte source);
+    void advanceButtonLights();
     void setTempo(int bpm);
     void tapTempo();
     void clockPulse();
@@ -214,9 +226,11 @@ private:
     std::array<Byte, 3> hostLabelRow_{};
     std::array<std::array<HostLine, 5>, 3> hostLines_{};
     std::array<std::array<HostParameter, 8>, 3> hostParameters_{};
-    std::array<Byte, 24> hostButtonModes_{};
+    std::array<ButtonFeedback, 24> hostButtons_{};
     std::array<Byte, 16> hostPadModes_{};
     std::uint32_t parameterExpires_ = 0;
+    std::uint32_t octaveFlashStarted_ = 0, tapFlashStarted_ = 0;
+    std::uint32_t arpFlashStarted_ = 0, repeatFlashStarted_ = 0;
     std::uint32_t screenActivity_ = 0, screenPing_ = 0;
     Byte screenOwner_ = 0, padMuteRoute_ = 0, lastKnob_ = 0;
     bool nksAvailable_ = false;
@@ -245,6 +259,8 @@ private:
     bool pedalKnown_ = false, pedalHigh_ = false, arpHeld_ = false, repeatHeld_ = false;
     std::uint32_t arpPress_ = 0, repeatPress_ = 0;
     bool arpHoldUsed_ = false, repeatHoldUsed_ = false;
+    bool temporaryMenu_ = false, octaveFlashing_ = false, tapFlashing_ = false;
+    bool arpFlashing_ = false, repeatFlashing_ = false;
     Byte pedalSetting_ = 0;
     Screen screen_ = Screen::home;
     Byte bank_ = 0, octave_ = 4, padMode_ = 0, keyCurve_ = 1, dinSrc_ = 0, transpose_ = 0;

@@ -15,6 +15,17 @@ constexpr auto pluginPort = 2u;
 constexpr auto dinPort = 4u;
 constexpr Byte buttonControls[] = {0xff, 0xff, 0xff, 0xff, 0xff, 82, 0xff, 0xff,
     12, 80, 81, 17, 0xff, 73, 13, 0xff, 74, 76, 77, 78};
+constexpr Byte buttonFeedbackNotes[] = {0xff, 0xff, 0xff, 0xff, 0xff, 82, 0xff, 0xff,
+    0xff, 80, 81, 17, 0xff, 73, 0xff, 0xff, 74, 76, 77, 78};
+constexpr unsigned steadyPercent[] = {10, 25, 50, 65, 75, 90, 100};
+constexpr unsigned effectDivisor[] = {2, 4, 8, 16, 24};
+constexpr unsigned dim = 4;
+constexpr unsigned bright = 64;
+enum ArpField : unsigned {
+    arpEnableField, arpModeField, arpDivisionField, arpOctavesField, arpSwingField, arpMutateField,
+    arpMutationField, arpRandomField, arpClockField, arpGateField, arpFreezeField, arpFreezeChannelField,
+    arpLatchField, arpFieldCount
+};
 constexpr unsigned divisionTicks[] = {96, 64, 48, 32, 24, 16, 12, 8};
 constexpr unsigned pulsesPerQuarter = 96;
 constexpr unsigned pulsePeriodNumerator = 60u * 50000 * 256 / pulsesPerQuarter;
@@ -46,9 +57,8 @@ Byte channel(Byte value) { return value & 15; }
 
 unsigned ledPercent(Byte mode, std::uint32_t now)
 {
-    constexpr unsigned steady[] = {10, 25, 50, 65, 75, 90, 100};
     constexpr unsigned periods[] = {40, 80, 160, 320, 480};
-    if (mode < 7) return steady[mode];
+    if (mode < 7) return steadyPercent[mode];
     if (mode >= 16) return 0;
     const auto period = periods[(mode < 11 ? 10 : 15) - mode + (mode < 11)];
     const auto phase = now % (2 * period);
@@ -89,7 +99,6 @@ void Controller::begin(const Presets& presets, unsigned index)
         std::copy_n(mpk4_key_curve_defaults[i], curves_[i].size(), curves_[i].begin());
     hostPadColours_.fill({});
     hostPadModes_.fill(6);
-    hostButtonModes_.fill(0xff);
     load(index < programCount ? index : 0);
 }
 
@@ -136,7 +145,7 @@ void Controller::setUsb(bool online)
     hostNames_.fill({});
     hostLines_.fill({});
     hostParameters_.fill({});
-    hostButtonModes_.fill(0xff);
+    hostButtons_.fill({});
     hostPadModes_.fill(6);
     screenOwner_ = padMuteRoute_ = 0;
     nksAvailable_ = false;
@@ -199,6 +208,8 @@ void Controller::activateProgram(const Program& program)
     silence();
     current_ = program;
     octave_ = static_cast<Byte>(std::clamp((current_.bytes[0x12] < 64 ? current_.bytes[0x12] : current_.bytes[0x12] - 128) + 4, 0, 8));
+    octaveFlashStarted_ = now_;
+    octaveFlashing_ = octave_ != 4;
     padMode_ = std::min<Byte>(current_.bytes[0x16], 2);
     parameterExpires_ = now_;
     keyCurve_ = std::min<Byte>(current_.bytes[0x1c], 2);
@@ -208,7 +219,7 @@ void Controller::activateProgram(const Program& program)
     tapCount_ = tapIndex_ = 0;
     hostPadColours_.fill({});
     hostPadModes_.fill(6);
-    hostButtonModes_.fill(0xff);
+    hostButtons_.fill({});
     for (unsigned i = 0; i < knobValues_.size(); ++i) knobValues_[i] = seven(current_.knob(i).low);
     if (current_.bytes[0x13] >= 30) setTempo(current_.bytes[0x13]);
     show(Screen::home);
@@ -342,14 +353,19 @@ bool Controller::performanceKey(unsigned index)
         arpSequenceDirty_ = true;
         if (index < 8) {
             arpDiv_ = index;
+            if (screen_ == Screen::arp) field_ = arpDivisionField;
             resetArpStep();
         } else if (index < 15) {
             arpMode_ = index - 8;
+            if (screen_ == Screen::arp) field_ = arpModeField;
         } else if (index < 19) {
             arpOct_ = index - 15;
+            if (screen_ == Screen::arp) field_ = arpOctavesField;
         } else if (index == 19) {
+            const auto temporary = temporaryMenu_;
             show(Screen::arp);
-            field_ = 7;
+            temporaryMenu_ = temporary;
+            field_ = arpSwingField;
             editing_ = true;
         } else if (index == 20) {
             patternEnabled_ ^= 1;
@@ -358,22 +374,32 @@ bool Controller::performanceKey(unsigned index)
             show(Screen::pattern);
         } else if (index == 22) {
             arpMutate_ ^= 1;
+            if (screen_ == Screen::arp) field_ = arpMutateField;
         } else if (index == 23) {
             setFreeze(!freeze_);
+            if (screen_ == Screen::arp) field_ = arpFreezeField;
         } else if (index == 24) {
-            extClock_ ^= 1;
-            resetClock();
+            setClockSource(extClock_ ^ 1);
+            if (screen_ == Screen::arp) { field_ = arpClockField; editing_ = false; }
         }
+        arpFlashStarted_ = now_;
+        arpFlashing_ = true;
         return true;
     }
     if (!repeatHeld_) return false;
     repeatHoldUsed_ = true;
     if (index < 8) {
         repeatDiv_ = index;
+        if (screen_ == Screen::repeat) field_ = 1;
         resetRepeatStep();
     } else if (index == 24) {
-        extClock_ ^= 1;
-        resetClock();
+        setClockSource(extClock_ ^ 1);
+        if (temporaryMenu_ && screen_ == Screen::repeat) screen_ = Screen::arp;
+        if (screen_ == Screen::arp) { field_ = arpClockField; editing_ = false; }
+    }
+    if (index < 8 || index == 24) {
+        repeatFlashStarted_ = now_;
+        repeatFlashing_ = true;
     }
     return true;
 }
@@ -530,15 +556,22 @@ void Controller::knob(unsigned index, int delta)
         arpHoldUsed_ = true;
         if (index == 7) setTempo(tempo_ + delta);
         else {
+            constexpr unsigned fields[] = {arpDivisionField, arpSwingField, arpModeField, arpOctavesField,
+                arpLatchField, arpClockField, arpGateField};
+            if (screen_ == Screen::arp) field_ = fields[index];
             Byte* values[] = {&arpDiv_, &arpSwing_, &arpMode_, &arpOct_, &latch_, &extClock_, &arpGate_};
-            const int min[] = {0, 50, 0, 0, 0, 0, 1};
+            const int min[] = {0, 50, 0, 0, 0, 0, 10};
             const int max[] = {7, 75, 6, 3, 1, 1, 99};
             const auto value = static_cast<Byte>(std::clamp(*values[index] + delta, min[index], max[index]));
+            if (index == 5) {
+                setClockSource(value);
+                if (screen_ == Screen::arp) { field_ = arpClockField; editing_ = false; }
+                return;
+            }
             if (*values[index] == value) return;
             *values[index] = value;
             if (index == 4 && !latch_) { setFreeze(false); arpKeys_ = keys_; }
             arpSequenceDirty_ = true;
-            if (index == 5) resetClock();
             if (index <= 1) resetArpStep();
             if (index == 1) resetRepeatStep();
         }
@@ -566,8 +599,19 @@ void Controller::knob(unsigned index, int delta)
 
 void Controller::changeOctave(int delta)
 {
-    octave_ = static_cast<Byte>(std::clamp(octave_ + delta, 0, 8));
+    const auto next = static_cast<Byte>(std::clamp(octave_ + delta, 0, 8));
+    if (next == octave_) return;
+    octave_ = next;
+    octaveFlashStarted_ = now_;
+    octaveFlashing_ = octave_ != 4;
     current_.bytes[0x12] = (octave_ - 4) & 0x7f;
+}
+
+void Controller::setClockSource(Byte source)
+{
+    if (extClock_ == source) return;
+    extClock_ = source;
+    resetClock();
 }
 
 void Controller::buttonCc(Byte control, bool down)
@@ -598,22 +642,34 @@ void Controller::button(unsigned index, bool down)
     if (index < sizeof buttonControls && buttonControls[index] < 128 && (key != B::loop || !shift_))
         buttonCc(buttonControls[index], down);
     heldButtons_[index] = down;
-    if (key == B::shift) { shift_ = down; return; }
-    if (key == B::arp) {
-        if (down && shift_) show(Screen::arp);
-        else if (down) { arpHeld_ = true; arpHoldUsed_ = false; arpPress_ = now_; }
-        else if (arpHeld_) {
-            arpHeld_ = false;
-            if (!arpHoldUsed_) setArp(!arp_);
-        }
+    if (key == B::shift) {
+        shift_ = down;
+        hostButtons_[index] = {};
         return;
     }
-    if (key == B::noteRepeat) {
-        if (down && shift_) show(Screen::repeat);
-        else if (down) { repeatHeld_ = true; repeatHoldUsed_ = false; repeatPress_ = now_; }
-        else if (repeatHeld_) {
-            repeatHeld_ = false;
-            if (!repeatHoldUsed_) setRepeat(!repeat_);
+    if (key == B::arp || key == B::noteRepeat) {
+        const bool arp = key == B::arp;
+        const auto menu = arp ? Screen::arp : Screen::repeat;
+        auto& held = arp ? arpHeld_ : repeatHeld_;
+        auto& used = arp ? arpHoldUsed_ : repeatHoldUsed_;
+        auto& started = arp ? arpPress_ : repeatPress_;
+        if (down && shift_) {
+            show(menu);
+        } else if (down) {
+            held = true;
+            used = false;
+            started = now_;
+            if (screen_ == Screen::home) {
+                show(menu);
+                temporaryMenu_ = true;
+            }
+        } else if (held) {
+            held = false;
+            if (!used && now_ - started < 500) {
+                if (arp) setArp(!arp_);
+                else setRepeat(!repeat_);
+            }
+            if (temporaryMenu_ && (screen_ == menu || (!arp && screen_ == Screen::arp))) show(Screen::home);
         }
         return;
     }
@@ -639,6 +695,7 @@ void Controller::button(unsigned index, bool down)
     case B::tap:
         if (shift_) {
             metronome_ ^= 1;
+            hostButtons_[index] = {};
             if (!metronome_ && metronomeSounding_) {
                 performance(0x89, 37);
                 metronomeSounding_ = false;
@@ -653,9 +710,11 @@ void Controller::button(unsigned index, bool down)
         }
         break;
     case B::daw:
+        if (arpHeld_) arpHoldUsed_ = true;
+        if (repeatHeld_) repeatHoldUsed_ = true;
         if (shift_) show(Screen::load);
         else if (screen_ != Screen::home) show(Screen::home);
-        else load(selected_ == 0 ? (nksAvailable_ ? 15 : 1) : 0);
+        else load(selected_ == 1 || (selected_ == 15 && nksAvailable_) ? 0 : nksAvailable_ ? 15 : 1);
         break;
     case B::encoder: enter(); break;
     case B::minus: adjust(-1); break;
@@ -708,6 +767,7 @@ void Controller::input(const InputEvent& event, std::uint32_t now)
 void Controller::show(Screen screen)
 {
     screen_ = screen;
+    temporaryMenu_ = false;
     field_ = 0;
     editing_ = false;
     if (screen == Screen::load || screen == Screen::save)
@@ -719,7 +779,7 @@ unsigned Controller::settingCount() const
 {
     switch (screen_) {
     case Screen::global: return 10;
-    case Screen::arp: return 15;
+    case Screen::arp: return arpFieldCount;
     case Screen::repeat: return 3;
     case Screen::chord: return 5;
     case Screen::scale: return 4;
@@ -730,7 +790,7 @@ unsigned Controller::settingCount() const
     }
 }
 
-Controller::Setting Controller::setting() const
+Controller::Setting Controller::setting(unsigned field) const
 {
     const auto& p = current_.bytes;
     switch (screen_) {
@@ -742,27 +802,26 @@ Controller::Setting Controller::setting() const
             {"Toggle", &p[0x17], 0, 1, 0, toggleModes}, {"KbdCrv", &keyCurve_, 0, 2, 0, curves},
             {"DINsrc", &dinSrc_, 0, 1, 0, dinModes}, {"Aft", &p[0x15], 0, 2, 0, pressureModes},
         };
-        return options[field_];
+        return options[field];
     }
     case Screen::arp: {
         const Setting options[] = {
-            {"Enable", &arp_, 0, 1, 0, onOff}, {"Div", &arpDiv_, 0, 7, 0, divisionNames},
-            {"Mode", &arpMode_, 0, 6, 0, arpModes}, {"Oct", &arpOct_, 0, 3, 1, nullptr},
-            {"Latch", &latch_, 0, 1, 0, onOff}, {"Clock", &extClock_, 0, 1, 0, syncModes},
-            {"Gate", &arpGate_, 1, 99, 0, nullptr}, {"Swing", &arpSwing_, 50, 75, 0, nullptr},
-            {"Tempo", nullptr, 30, 300, 0, nullptr}, {"Pattern", nullptr, 0, 0, 0, nullptr},
-            {"Mutate", &arpMutate_, 0, 1, 0, onOff}, {"Mut%", &mutatePercent_, 0, 99, 0, nullptr},
-            {"Rnd%", &randomPercent_, 1, 99, 0, nullptr},
+            {"Enable", &arp_, 0, 1, 0, onOff}, {"Mode", &arpMode_, 0, 6, 0, arpModes},
+            {"Div", &arpDiv_, 0, 7, 0, divisionNames}, {"Oct", &arpOct_, 0, 3, 1, nullptr},
+            {"Swing", &arpSwing_, 50, 75, 0, nullptr}, {"Mutate", &arpMutate_, 0, 1, 0, onOff},
+            {"Mut%", &mutatePercent_, 0, 99, 0, nullptr}, {"Rnd%", &randomPercent_, 1, 99, 0, nullptr},
+            {"Clock", &extClock_, 0, 1, 0, syncModes}, {"Gate", &arpGate_, 10, 99, 0, nullptr},
             {"Freeze", &freeze_, 0, 1, 0, onOff}, {"FrzCH#", &freezeChannel_, 1, 15, 1, nullptr},
+            {"Latch", &latch_, 0, 1, 0, onOff},
         };
-        return options[field_];
+        return options[field];
     }
     case Screen::repeat: {
         const Setting options[] = {
             {"Enable", &repeat_, 0, 1, 0, onOff}, {"Div", &repeatDiv_, 0, 7, 0, divisionNames},
             {"Gate", &repeatGate_, 1, 99, 0, nullptr},
         };
-        return options[field_];
+        return options[field];
     }
     case Screen::chord: {
         const Setting options[] = {
@@ -770,23 +829,23 @@ Controller::Setting Controller::setting() const
             {"Key", &scaleRoot_, 0, 11, 0, roots}, {"Scale", &scaleMode_, 0, 18, 0, scaleNames},
             {"Invert", &inversion_, 0, 3, 0, inversions},
         };
-        return options[field_];
+        return options[field];
     }
     case Screen::scale: {
         const Setting options[] = {
             {"Mode", &scale_, 0, 1, 0, onOff}, {"Key", &scaleRoot_, 0, 11, 0, roots},
             {"Scale", &scaleMode_, 0, 18, 0, scaleNames}, {"Non-S", &nonScale_, 0, 1, 0, nonScaleModes},
         };
-        return options[field_];
+        return options[field];
     }
     case Screen::pad: {
         constexpr const char* names[] = {"Note#", "CC#", "PC#", "Off C", "On C"};
-        return {names[field_], &p[Program::padOffset(target_) + field_], 0, 127, 0, nullptr};
+        return {names[field], &p[Program::padOffset(target_) + field], 0, 127, 0, nullptr};
     }
     case Screen::knob: {
         constexpr const char* names[] = {"CC#", "LoVal", "HiVal", "Mode"};
-        return {names[field_], &p[Program::knobOffset(target_) + field_], 0, field_ == 3 ? 1 : 127, 0,
-                field_ == 3 ? knobModes : nullptr};
+        return {names[field], &p[Program::knobOffset(target_) + field], 0, field == 3 ? 1 : 127, 0,
+                field == 3 ? knobModes : nullptr};
     }
     case Screen::pattern: {
         const Setting options[] = {
@@ -795,7 +854,7 @@ Controller::Setting Controller::setting() const
             {"Ac Amt", &pattern_.accent, 10, 100, 0, nullptr},
             {"Patt#", &patternCandidate_, 0, 15, 1, nullptr}, {"Save?", &patternSave_, 0, 1, 0, nullptr},
         };
-        return options[field_];
+        return options[field];
     }
     default: return {};
     }
@@ -810,6 +869,8 @@ int settingValue(const Byte* value, int minimum, unsigned tempo)
 
 void Controller::adjust(int delta)
 {
+    if (arpHeld_ && screen_ == Screen::arp) arpHoldUsed_ = true;
+    if (repeatHeld_ && screen_ == Screen::repeat) repeatHoldUsed_ = true;
     if (screen_ == Screen::load || screen_ == Screen::save) {
         candidate_ = static_cast<unsigned>(std::clamp(static_cast<int>(candidate_) + delta, 2, 14));
         return;
@@ -820,7 +881,7 @@ void Controller::adjust(int delta)
         field_ = static_cast<unsigned>(std::clamp(static_cast<int>(field_) + delta, 0, static_cast<int>(count) - 1));
         return;
     }
-    const auto s = setting();
+    const auto s = setting(field_);
     const int value = s.value == &pattern_.length ? (delta > 0 ? 16 : 8) :
         std::clamp(settingValue(s.value, s.minimum, tempo_) + delta, s.minimum, s.maximum);
     if (!s.value) { setTempo(value); return; }
@@ -828,22 +889,23 @@ void Controller::adjust(int delta)
     if (s.value == &repeat_) { setRepeat(value); return; }
     if (s.value == &freeze_) { setFreeze(value); return; }
     if (s.value == &octave_) { changeOctave(value - octave_); return; }
+    if (s.value == &extClock_) { setClockSource(value); return; }
     if (s.value == &current_.bytes[0x10] || s.value == &dinSrc_) silence();
     *const_cast<Byte*>(s.value) = static_cast<Byte>(value & 127);
     if (s.value == &keyCurve_) current_.bytes[0x1c] = keyCurve_;
     if (s.value == &pedalSetting_) pedalPolarity_ = value == 0;
     if (s.value == &latch_ && !value) { setFreeze(false); arpKeys_ = keys_; }
     if (screen_ == Screen::arp) arpSequenceDirty_ = true;
-    if (s.value == &extClock_) resetClock();
     if (s.value == &arpDiv_ || s.value == &arpSwing_ || s.value == &patternEnabled_) resetArpStep();
     if (s.value == &repeatDiv_ || s.value == &arpSwing_) resetRepeatStep();
 }
 
 void Controller::enter()
 {
+    if (arpHeld_ && screen_ == Screen::arp) arpHoldUsed_ = true;
+    if (repeatHeld_ && screen_ == Screen::repeat) repeatHoldUsed_ = true;
     if (screen_ == Screen::save) save(candidate_);
     else if (screen_ == Screen::load) load(candidate_);
-    else if (screen_ == Screen::arp && field_ == 9) show(Screen::pattern);
     else if (screen_ == Screen::pattern && field_ == 5 && editing_) {
         if (patternCandidate_ != patternBank_.selected) selectPattern(patternCandidate_);
         editing_ = false;
@@ -876,7 +938,9 @@ View Controller::view() const
     constexpr const char* titles[] = {"", "Load Program", "Save To", "Program Edit", "Pad Edit", "Knob Edit",
         "Global", "Arp Setup", "Note Repeat", "Chord Setup", "Scale Setup", "Pattern Edit"};
     const auto options = settingCount();
-    const auto s = options ? setting() : Setting{};
+    const auto s = options ? setting(field_) : Setting{};
+    const char* previous = options && field_ ? setting(field_ - 1).label : nullptr;
+    const char* next = field_ + 1 < options ? setting(field_ + 1).label : nullptr;
     const auto value = options ? settingValue(s.value, s.minimum, tempo_) : 0;
     const char* choice = s.choices ? s.choices[std::clamp(value, s.minimum, s.maximum)] : nullptr;
     if (s.value == &patternSave_) choice = patternSave_ ? "Yes" : "No";
@@ -899,19 +963,19 @@ View Controller::view() const
                 (parameter.name[0] || parameter.value[0])) hostParameter = &parameter;
         }
     }
-    if (screen_ == Screen::arp && field_ == 9) choice = "Edit";
     return {name, titles[static_cast<unsigned>(screen_)],
-            s.label, choice, hostText, value + s.bias, octave_ - 4, bank_, static_cast<int>(tempo_),
+            s.label, choice, hostText, previous, next, value + s.bias, octave_ - 4, bank_, static_cast<int>(tempo_),
             static_cast<int>((selecting ? candidate_ : selected_) + 1),
-            editing_, extClock_ != 0, sustain_, hostLines, hostParameter};
+            editing_, extClock_ != 0, sustain_, now_, hostLines, hostParameter};
 }
 
 std::uint32_t Controller::padRgb(unsigned index) const
 {
     if (shift_) {
         const bool selected = (index == 1 && padMode_ == 1) || (index == 2 && padMode_ == 2) ||
-            (index == 3 && padMode_ == 0) || (index == 4 && chord_) || (index == 6 && scale_);
-        return selected ? 0x00ff00 : 0;
+            (index == 3 && padMode_ == 0) || (index == 4 && chord_) || (index == 6 && scale_) ||
+            (index == 5 && screen_ == Screen::chord) || (index == 7 && screen_ == Screen::scale);
+        return selected ? palette[64] : 0;
     }
     const auto slot = index + 8 * bank_;
     if (screen_ == Screen::pattern) {
@@ -936,20 +1000,71 @@ std::uint32_t Controller::padRgb(unsigned index) const
     return palette[on ? p.onColour : p.offColour];
 }
 
-unsigned Controller::buttonLight(Button button) const
+unsigned Controller::buttonLight(Button button, bool secondColour) const
 {
-    const auto mode = hostButtonModes_[static_cast<unsigned>(button)];
-    if (mode != 0xff) return Leds::maxBrightness * ledPercent(mode, now_) / 100;
+    const auto pwm = [](unsigned level) { return level * Leds::maxBrightness / bright; };
+    if (button == Button::bank) return secondColour == (bank_ != 0) ? pwm(bright) : 0;
+    if (button == Button::daw) {
+        // The BSP's first leg is chain bit 0x27. DAW and User use bit 0x26.
+        if (secondColour != (selected_ != 1 && selected_ != 15)) return 0;
+        return pwm(selected_ <= 1 ? bright : dim);
+    }
+    if (secondColour) return 0;
+    const auto& feedback = hostButtons_[static_cast<unsigned>(button)];
+    if (feedback.mode != 0xff) return pwm(feedback.level);
     switch (button) {
-    case Button::octaveDown: return octave_ < 4 ? 24 : 0;
-    case Button::octaveUp: return octave_ > 4 ? 24 : 0;
-    case Button::arp: return arp_ ? 24 : 0;
-    case Button::latch: return (shift_ ? full_ : latch_) ? 24 : 0;
-    case Button::noteRepeat: return repeat_ ? 24 : 0;
-    case Button::tap: return clockCount_ % pulsesPerQuarter < 8 ? 24 : 0;
-    case Button::bank: return 20;
-    case Button::daw: return 24;
-    default: return heldButtons_[static_cast<unsigned>(button)] ? 24 : 0;
+    case Button::octaveDown:
+    case Button::octaveUp: {
+        const int offset = button == Button::octaveDown ? 4 - octave_ : octave_ - 4;
+        if (offset <= 0) return pwm(dim);
+        const unsigned phase = (now_ - octaveFlashStarted_) / 250;
+        return !octaveFlashing_ || phase >= static_cast<unsigned>(2 * offset) || phase % 2 ? pwm(bright) : 0;
+    }
+    case Button::arp: {
+        const auto phase = (now_ - arpFlashStarted_) / 100;
+        if (arpFlashing_ && phase < 6) return phase % 2 ? pwm(bright) : 0;
+        return pwm(arp_ ? bright : dim);
+    }
+    case Button::latch: return pwm((shift_ ? full_ : latch_) ? bright : dim);
+    case Button::noteRepeat: {
+        const auto phase = (now_ - repeatFlashStarted_) / 100;
+        if (repeatFlashing_ && phase < 6) return phase % 2 ? pwm(bright) : 0;
+        return pwm(repeat_ ? bright : dim);
+    }
+    case Button::tap:
+        return pwm((tapFlashing_ && now_ - tapFlashStarted_ < 100) || metronome_ ? bright : dim);
+    case Button::shift: return pwm(shift_ ? bright : dim);
+    case Button::encoder: return 0;
+    default: return pwm(dim);
+    }
+}
+
+void Controller::advanceButtonLights()
+{
+    if (octaveFlashing_ && now_ - octaveFlashStarted_ >= 2000) octaveFlashing_ = false;
+    if (tapFlashing_ && now_ - tapFlashStarted_ >= 100) tapFlashing_ = false;
+    if (arpFlashing_ && now_ - arpFlashStarted_ >= 600) arpFlashing_ = false;
+    if (repeatFlashing_ && now_ - repeatFlashStarted_ >= 600) repeatFlashing_ = false;
+    const unsigned wholeNote = 12000000u / tempo_;  // 20-us ticks
+    for (auto& feedback : hostButtons_) {
+        const unsigned mode = feedback.mode;
+        if (mode >= 11 && mode <= 15) {
+            if (clockTime_ - feedback.cycle <= feedback.interval) continue;
+            feedback.cycle = clockTime_;
+            feedback.level = feedback.level ? 0 : bright;
+            if (!feedback.level) feedback.interval = (wholeNote / 2) / effectDivisor[15 - mode];
+        } else if (mode >= 7 && mode <= 10 && clockTime_ - feedback.step >= 50) {
+            feedback.step = clockTime_;
+            if (feedback.rising) {
+                if (++feedback.level == bright) feedback.rising = false;
+            } else if (feedback.level > 16) {
+                --feedback.level;
+            } else if (clockTime_ - feedback.cycle > feedback.interval) {
+                feedback.cycle = clockTime_;
+                feedback.interval = wholeNote / effectDivisor[10 - mode];
+                feedback.rising = true;
+            }
+        }
     }
 }
 
@@ -960,9 +1075,21 @@ void Controller::hostFeedback(unsigned cable, const UsbMidiPacket& packet)
     const auto note = packet[2];
     const Byte velocity = (packet[0] & 15) == 9 ? packet[3] & 127 : 0;
     const Byte mode = velocity ? packet[1] & 15 : 16;
-    for (unsigned button = 0; button < sizeof buttonControls; ++button) {
-        if (note != buttonControls[button] || note == 12 || note == 13) continue;
-        hostButtonModes_[button] = mode;
+    for (unsigned button = 0; button < sizeof buttonFeedbackNotes; ++button) {
+        if (note != buttonFeedbackNotes[button]) continue;
+        auto& feedback = hostButtons_[button];
+        const unsigned wholeNote = 12000000u / tempo_;
+        const auto previousStep = feedback.step;
+        feedback = {};
+        feedback.mode = mode;
+        feedback.cycle = clockTime_;
+        feedback.step = previousStep;
+        if (mode < 7) feedback.level = bright * steadyPercent[mode] / 100;
+        else if (mode <= 10) {
+            feedback.level = 16;
+            feedback.rising = true;
+            feedback.interval = wholeNote / effectDivisor[10 - mode];
+        } else if (mode <= 15) feedback.interval = (wholeNote / 2) / effectDivisor[15 - mode];
         return;
     }
     for (unsigned bank = 0; bank < 2; ++bank) {
@@ -1034,6 +1161,7 @@ void Controller::seekRates(unsigned position)
 void Controller::resetClock()
 {
     seekRates(0);
+    tapFlashing_ = false;
     nextClock_ = clockTime_ * 256u;
     externalRunning_ = false;
     skipFirstClock_ = false;
@@ -1053,11 +1181,13 @@ void Controller::externalClock(Byte status, unsigned position)
     constexpr unsigned initialPeriod = pulsePeriodNumerator / 120;
     switch (status) {
     case 0xf2:
+        for (auto& feedback : hostButtons_) feedback.cycle = clockTime_;
         seekRates(position * 24);
         externalPeriod_ = initialPeriod;
         edge();
         break;
     case 0xfa:
+        for (auto& feedback : hostButtons_) feedback.cycle = clockTime_;
         resetClock();
         externalPeriod_ = initialPeriod;
         skipFirstClock_ = true;
@@ -1094,6 +1224,7 @@ void Controller::externalClock(Byte status, unsigned position)
 void Controller::setArp(bool enabled)
 {
     if (enabled == (arp_ != 0)) return;
+    arpFlashing_ = false;
     resetArpStep();
     const auto channel = current_.bytes[0x10] & 15;
     for (auto& key : keys_) {
@@ -1119,6 +1250,7 @@ void Controller::setFreeze(bool enabled)
 void Controller::setRepeat(bool enabled)
 {
     repeat_ = enabled;
+    repeatFlashing_ = false;
     repeatPulse_ = 0;
     repeatEven_ = true;
     for (auto& pad : pads_) {
@@ -1210,6 +1342,11 @@ void Controller::performArp(Byte flags, unsigned length, bool ratchet)
 
 void Controller::clockPulse()
 {
+    if (!extClock_ && (arp_ || repeat_) && clockCount_ % pulsesPerQuarter == 0) {
+        hostButtons_[static_cast<unsigned>(Button::tap)] = {};
+        tapFlashStarted_ = now_;
+        tapFlashing_ = true;
+    }
     const auto ticksPerStep = [](unsigned div, unsigned swing, bool second) {
         const auto first = swingFirst(div, swing);
         return second ? 2 * divisionTicks[div] - first : first;
@@ -1299,14 +1436,7 @@ void Controller::advance(std::uint32_t now, std::uint32_t ticks)
             screenOwner_ = 0;
         }
     }
-    if (arpHeld_ && !arpHoldUsed_ && now - arpPress_ >= 500) {
-        show(Screen::arp);
-        arpHoldUsed_ = true;
-    }
-    if (repeatHeld_ && !repeatHoldUsed_ && now - repeatPress_ >= 500) {
-        show(Screen::repeat);
-        repeatHoldUsed_ = true;
-    }
+    advanceButtonLights();
     const auto tick = ticks * 256;
     if (extClock_) {
         if (externalRunning_ && ticks - externalEdge_ > 50000) {

@@ -285,6 +285,7 @@ def check_controller(stock, image, exe):
 
     print(native("smoke"))
     print(native("host-smoke"))
+    print(native("panel-smoke"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))
     print(native("pattern-bank"))
@@ -302,6 +303,7 @@ def check_controller(stock, image, exe):
     print("Pad velocity matches all 1,024 possible 10-bit samples")
 
     pristine = bytes(stock.mem_read(RAM, 0x18000))
+    check_button_lights(stock, pristine, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
     messages += [vendor_message(0x6E, i) for i in range(8)]
@@ -328,6 +330,65 @@ def check_controller(stock, image, exe):
     check_arp_grid(stock, pristine, image, native)
 
 
+def check_button_lights(stock, pristine, native):
+    def ready(cable=1):
+        stock.mem_write(RAM, pristine)
+        stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
+        stock.mem_write(RAM + 0x89C, bytes([cable]))
+
+    # Capture both physical legs by chain bit at the PWM setter. Stub only
+    # unrelated profile notifications and display/pad refreshes.
+    levels = {}
+
+    def record(machine, _address, _size, _user):
+        pin, = machine.mem_read(machine.reg_read(UC_ARM_REG_R0), 1)
+        levels[pin] = machine.reg_read(UC_ARM_REG_R1) // 2
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hook = stock.hook_add(UC_HOOK_CODE, record, begin=0x0801BD50, end=0x0801BD50)
+    stubs = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x08010584, 0x08010614, 0x0801A978, 0x0801A558, 0x08011642)]
+    try:
+        expected = []
+        for slot in (0, 1, 2, 15):
+            ready()
+            call(stock, 0x0801B2E2, slot, 0)
+            call(stock, 0x0801A380, 0)
+            first = [levels[pin] for pin in (0x27, 0x26, 0x1A, 0x19)]
+            call(stock, 0x0801A380, 1)
+            expected.append(first + [levels[pin] for pin in (0x1A, 0x19)])
+        assert [list(map(int, line.split())) for line in native("button-lights").splitlines()] == expected
+    finally:
+        for handle in [hook, *stubs]:
+            stock.hook_del(handle)
+
+    play = RAM + 13 * 32
+    time = RAM + 0x104C0
+    index = RAM + 0x105B0
+    packet = RAM + 0x12000
+    for mode in range(16):
+        ready()
+        stock.mem_write(time, struct.pack("<Q", 123 * 50))
+        stock.mem_write(packet, bytes([0x90 | mode, 76, 127]))
+        call(stock, 0x0800F534, 1, packet)
+        expected = []
+        for elapsed in range(1301):
+            stock.mem_write(time, struct.pack("<Q", (123 + elapsed) * 50))
+            stock.mem_write(index, b"\x0d")
+            call(stock, 0x0801BE9C)
+            if elapsed % 5 == 0:
+                expected.append(stock.mem_read(play + 1, 1)[0] // 2)
+        stock.mem_write(packet + 2, b"\x00")
+        call(stock, 0x0800F534, 1, packet)
+        expected.append(stock.mem_read(play + 1, 1)[0] // 2)
+        actual = list(map(int, native("button-trace", mode).split()))
+        assert actual == expected, (mode, [(i * 5, a, b) for i, (a, b) in
+                                           enumerate(zip(actual, expected)) if a != b][:8])
+    print("Four profile colours, two bank colours and 16 transport light modes match v1.43")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stock", type=Path)
@@ -352,7 +413,8 @@ def main():
     check_usb(stock, firmware, sym, image)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / ("replica.exe" if os.name == "nt" else "replica")
-        sources = ("src/stock/controller.cpp", "src/stock/program.cpp", "src/stock/sysex.cpp", "tests/replica_host.cpp")
+        sources = ("src/stock/controller.cpp", "src/stock/program.cpp", "src/stock/sysex.cpp",
+                   "src/stock/panel.cpp", "src/display.cpp", "tests/replica_host.cpp")
         subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O2",
                         "-Iinclude", "-Isrc/stock", "-Isrc/hal", *sources, "-o", str(exe)],
                        cwd=ROOT, check=True)

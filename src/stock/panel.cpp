@@ -8,7 +8,7 @@
 namespace mpk4::stock {
 namespace {
 
-// Five column glyphs, low bit at the top. The panel uses uppercase at this size.
+// Five-column glyphs, low bit at the top.
 constexpr Byte letters[][5] = {
     {0x7e,0x11,0x11,0x11,0x7e}, {0x7f,0x49,0x49,0x49,0x36}, {0x3e,0x41,0x41,0x41,0x22},
     {0x7f,0x41,0x41,0x22,0x1c}, {0x7f,0x49,0x49,0x49,0x41}, {0x7f,0x09,0x09,0x09,0x01},
@@ -26,33 +26,75 @@ constexpr Byte digits[][5] = {
     {0x3e,0x49,0x49,0x49,0x32}, {0x01,0x71,0x09,0x05,0x03}, {0x36,0x49,0x49,0x49,0x36},
     {0x26,0x49,0x49,0x49,0x3e},
 };
-constexpr Byte other[][5] = {
-    {0,0,0,0,0}, {0,0x36,0x36,0,0}, {8,8,8,8,8}, {8,8,0x3e,8,8},
-    {0x14,0x7f,0x14,0x7f,0x14}, {0x20,0x10,8,4,2}, {0,0x60,0x60,0,0}, {0x02,0x01,0x59,0x09,0x06},
-    {0x63,0x13,8,0x64,0x63},
+constexpr Byte lowercase[][5] = {
+    {0x20,0x54,0x54,0x54,0x78}, {0x7f,0x48,0x44,0x44,0x38}, {0x38,0x44,0x44,0x44,0x28},
+    {0x38,0x44,0x44,0x48,0x7f}, {0x38,0x54,0x54,0x54,0x18}, {0x08,0x7e,0x09,0x01,0x02},
+    {0x0c,0x52,0x52,0x52,0x3e}, {0x7f,0x08,0x04,0x04,0x78}, {0,0x44,0x7d,0x40,0},
+    {0x20,0x40,0x44,0x3d,0}, {0x7f,0x10,0x28,0x44,0}, {0,0x41,0x7f,0x40,0},
+    {0x7c,0x04,0x38,0x04,0x78}, {0x7c,0x08,0x04,0x04,0x78}, {0x38,0x44,0x44,0x44,0x38},
+    {0x7e,0x14,0x12,0x12,0x0c}, {0x0c,0x12,0x12,0x14,0x7e}, {0x7c,0x08,0x04,0x04,0x08},
+    {0x48,0x54,0x54,0x54,0x24}, {0x04,0x3f,0x44,0x40,0x20}, {0x3c,0x40,0x40,0x20,0x7c},
+    {0x1c,0x20,0x40,0x20,0x1c}, {0x3c,0x40,0x30,0x40,0x3c}, {0x44,0x28,0x10,0x28,0x44},
+    {0x0e,0x50,0x50,0x50,0x3e}, {0x44,0x64,0x54,0x4c,0x44},
+};
+constexpr Byte symbols[][5] = {
+    {0,0,0,0,0},              // Space
+    {0,0,0x5f,0,0},           // !
+    {0,0x07,0,0x07,0},        // "
+    {0x14,0x7f,0x14,0x7f,0x14}, // #
+    {0x24,0x2a,0x7f,0x2a,0x12}, // $
+    {0x63,0x13,8,0x64,0x63}, // %
+    {0x36,0x49,0x55,0x22,0x50}, // &
+    {0,0,0x06,0x01,0},        // '
+    {0,0x1c,0x22,0x41,0},    // (
+    {0,0x41,0x22,0x1c,0},    // )
+    {0x14,0x08,0x3e,0x08,0x14}, // *
+    {8,8,0x3e,8,8},          // +
+    {0,0x40,0x30,0,0},       // ,
+    {8,8,8,8,8},             // -
+    {0,0x60,0x60,0,0},       // .
+    {0x20,0x10,8,4,2},       // /
+};
+constexpr Byte signs[][5] = {
+    {0,0,0x36,0,0},           // :
+    {0,0x40,0x36,0,0},       // ;
+    {0x08,0x14,0x22,0x41,0}, // <
+    {0x14,0x14,0x14,0x14,0x14}, // =
+    {0,0x41,0x22,0x14,0x08}, // >
+    {0x02,0x01,0x59,0x09,0x06}, // ?
+    {0x3e,0x41,0x5d,0x55,0x1e}, // @
+};
+constexpr Byte brackets[][5] = {
+    {0,0x7f,0x41,0x41,0},    // [
+    {2,4,8,0x10,0x20},       // Backslash
+    {0,0x41,0x41,0x7f,0},    // ]
+    {4,2,1,2,4},             // ^
+    {0x40,0x40,0x40,0x40,0x40}, // _
+    {0,1,2,0,0},             // Grave accent
+};
+constexpr Byte braces[][5] = {
+    {0x08,0x36,0x41,0x41,0}, // {
+    {0,0,0x7f,0,0},           // |
+    {0,0x41,0x41,0x36,0x08}, // }
+    {0x10,0x08,0x18,0x10,0x08}, // ~
 };
 
-const Byte* glyph(char c)
+const Byte* glyph(unsigned char c)
 {
-    if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
-    if (c >= 'A' && c <= 'Z') return letters[c - 'A'];
-    if (c >= '0' && c <= '9') return digits[c - '0'];
-    switch (c) {
-    case ':': return other[1];
-    case '-': return other[2];
-    case '+': return other[3];
-    case '#': return other[4];
-    case '/': return other[5];
-    case '.': return other[6];
-    case ' ': return other[0];
-    case '%': return other[8];
-    default: return other[7];
-    }
+    if (c < ' ' || c > '~') return symbols[0];
+    if (c <= '/') return symbols[c - ' '];
+    if (c <= '9') return digits[c - '0'];
+    if (c <= '@') return signs[c - ':'];
+    if (c <= 'Z') return letters[c - 'A'];
+    if (c <= '`') return brackets[c - '['];
+    if (c <= 'z') return lowercase[c - 'a'];
+    return braces[c - '{'];
 }
 
 void text(Display::Canvas& canvas, int x, int y, int scale, Rgb565 colour, const char* label, int limit = 30)
 {
-    for (int i = 0; i < limit && label[i] && x + 5 * scale <= Display::width; ++i, x += 6 * scale) {
+    for (int i = 0; i < limit && label[i] && x < Display::width; ++i, x += 6 * scale) {
+        if (x + 5 * scale <= 0) continue;
         const auto* pixels = glyph(label[i]);
         for (int col = 0; col < 5; ++col)
             for (int row = 0; row < 7; ++row)
@@ -83,10 +125,17 @@ void drawPanel(const View& view)
             for (unsigned i = 0; i < view.hostLines->size(); ++i) {
                 const auto& row = (*view.hostLines)[i];
                 const int scale = row.font >= 2 ? 2 : 1;
-                const int count = std::min<int>(std::strlen(row.text.data()), (Display::width - 4) / (6 * scale));
+                const auto count = static_cast<int>(std::strlen(row.text.data()));
                 const int width = count * 6 * scale;
-                const int x = row.alignment == 1 ? (Display::width - width) / 2 :
-                    row.alignment == 2 ? Display::width - width - 2 : 2;
+                const auto elapsed = view.now - row.updatedAt;
+                int x = 2;
+                if (width > Display::width) {
+                    // Pause at the start, then move one pixel per 100 ms.
+                    const unsigned cycle = 1500u + 100u * (width - 120);
+                    const unsigned phase = elapsed % cycle;
+                    x = phase >= 1500 ? -static_cast<int>((phase - 1500) / 100 + 1) : 0;
+                } else if (row.alignment == 1) x = (Display::width - width) / 2;
+                else if (row.alignment == 2) x = Display::width - width - 2;
                 canvas.fillRect(0, i * rowHeight, Display::width, rowHeight, row.background);
                 text(canvas, x, i * rowHeight + (rowHeight - 7 * scale) / 2, scale, row.foreground, row.text.data(), count);
             }
@@ -97,27 +146,30 @@ void drawPanel(const View& view)
             text(canvas, 7, 6, 1, accent, view.title);
             canvas.fillRect(7, 18, 146, 1, label);
             if (view.parameter) {
-                text(canvas, 7, 27, 1, label, view.parameter);
-                if (view.displayValue) text(canvas, 7, 46, 2, view.editing ? accent : foreground, view.displayValue);
-                else {
+                if (!view.editing && view.previousParameter) text(canvas, 15, 24, 1, label, view.previousParameter);
+                canvas.fillRect(7, 39, 2, 12, accent);
+                text(canvas, 15, 41, 1, foreground, view.parameter);
+                const char* value = view.displayValue;
+                if (!value) {
                     std::snprintf(buffer, sizeof buffer, "%d", view.value);
-                    text(canvas, 7, 46, 2, view.editing ? accent : foreground, buffer);
+                    value = buffer;
                 }
+                text(canvas, 94, 39, 1, view.editing ? accent : foreground, value, 10);
+                if (!view.editing && view.nextParameter) text(canvas, 15, 58, 1, label, view.nextParameter);
             } else if (view.title[0] == 'P') {
                 text(canvas, 7, 35, 1, foreground, "Select a pad or knob");
             } else {
                 std::snprintf(buffer, sizeof buffer, "%02d", view.slot);
                 text(canvas, 7, 28, 1, label, buffer);
-                text(canvas, 7, 46, 2, foreground, view.name, 16);
+                text(canvas, 7, 46, std::strlen(view.name) <= 12 ? 2 : 1, foreground, view.name, 16);
             }
         } else {
             std::snprintf(buffer, sizeof buffer, "%02d", view.slot);
             text(canvas, 7, 7, 1, accent, buffer);
-            text(canvas, 7, 29, 2, foreground, view.name, 16);
-            if (view.sustain) text(canvas, 118, 7, 1, accent, "SUST");
+            text(canvas, 7, 29, std::strlen(view.name) <= 12 ? 2 : 1, foreground, view.name, 16);
             canvas.fillRect(7, 56, 146, 1, label);
-            if (view.external) std::snprintf(buffer, sizeof buffer, "EXT   %c   OCT %+d", 'A' + view.bank, view.octave);
-            else std::snprintf(buffer, sizeof buffer, "%d BPM   %c   OCT %+d", view.tempo, 'A' + view.bank, view.octave);
+            if (view.external) std::snprintf(buffer, sizeof buffer, "BPM  EXT");
+            else std::snprintf(buffer, sizeof buffer, "BPM  %d", view.tempo);
             text(canvas, 7, 64, 1, label, buffer);
         }
     });
@@ -128,14 +180,10 @@ void updateLights(const Controller& controller)
     using B = Button;
     constexpr B buttons[] = {B::octaveDown, B::octaveUp, B::arp, B::latch, B::noteRepeat, B::tap,
         B::bank, B::minus, B::plus, B::shift, B::daw, B::undo, B::loop, B::play, B::record, B::overdub};
-    const auto view = controller.view();
     for (const auto button : buttons) {
-        const auto level = static_cast<Byte>(controller.buttonLight(button));
-        if (button == B::bank || button == B::daw) {
-            const bool second = button == B::bank ? view.bank != 0 : controller.selected() != 0;
-            Leds::button(button, second ? 0 : level);
-            Leds::button(button, second ? level : 0, true);
-        } else Leds::button(button, level);
+        Leds::button(button, static_cast<Byte>(controller.buttonLight(button)));
+        if (button == B::bank || button == B::daw)
+            Leds::button(button, static_cast<Byte>(controller.buttonLight(button, true)), true);
     }
     for (unsigned pad = 0; pad < Controls::padCount; ++pad) {
         const auto colour = controller.padRgb(pad);

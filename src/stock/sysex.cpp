@@ -164,6 +164,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             const auto chars = std::min(size - 2, 32u);
             std::copy_n(payload + 2, chars, line.text.begin());
             line.text[chars] = 0;
+            line.updatedAt = now_;
             hostLabelRow_[profile] = payload[1];
             refreshScreen();
         }
@@ -176,6 +177,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.foreground = (darkText[payload[1] / 32] >> (payload[1] % 32)) & 1 ? 0 : 0xffff;
             line.background = rgb565(colour >> 16, colour >> 8, colour);
             line.alignment = 1;
+            line.updatedAt = now_;
             refreshScreen();
         }
         break;
@@ -202,6 +204,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.alignment = payload[2];
             line.foreground = packed565(payload + 3);
             line.background = packed565(payload + 6);
+            line.updatedAt = now_;
             refreshScreen();
         }
         break;

@@ -1,4 +1,4 @@
-# MPK mini IV v1.43 复刻工程 r3
+# MPK mini IV v1.43 复刻工程 r4
 
 以用户提供的 256 KiB v1.43 镜像为参照，使用 OPEN MPK4 C++ BSP 重写应用，目标硬件为 AT32F405RCT7。默认编译复刻应用，原 BSP 自检示例仍可单独构建。应用代码、打包方式、对照结果和剩余差异见 [RECONSTRUCTION.md](RECONSTRUCTION.md)。
 
@@ -15,6 +15,10 @@ pio run -e mpk4
 构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
 
 ## 使用
+
+切换时钟源时，按住 **SHIFT**，短按 **ARP**，松开 **SHIFT**。在 **Arp Setup** 内转动屏幕旁的编码器，从 **Enable** 往后 8 格到 **Clock**。按下编码器、转到 **Int** 或 **Ext**，再次按下确认。按 **PLUGIN/DAW** 回到原来的主页或宿主画面。长按 **ARP** 会暂时打开同一个菜单，松开返回。
+
+**SYNC** 的快捷入口是按住 **ARP** 或 **NOTE REPEAT**，再按最右侧的琴键。按住 **ARP** 转动 **旋钮 6（SYNC）** 也可以切换。Arp 和 Note Repeat 共用这个时钟源。
 
 按住 **ARP** 可用琴键选择时值、方向和八度，也可以用标有 **PATTERN**、**EDIT**、**FREEZE**、**SYNC** 的琴键切换相应功能。Freeze 保留已有的琶音，之后弹的音符按 **FrzCH#** 路由。建议先用 Latch 留住一组音，再打开 Freeze。按住 **NOTE REPEAT** 后按时值键可改变 Pad 连击速度。
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "controller.hpp"
 #include "pad_velocity.h"
+#include "panel.hpp"
 #include "screen_dump.hpp"
 
 #include <algorithm>
@@ -13,6 +14,15 @@
 
 using namespace mpk4;
 using namespace mpk4::stock;
+
+namespace {
+std::array<std::uint16_t, Display::width * Display::height> frame{};
+}
+
+std::uint16_t* Display::acquire() { return frame.data(); }
+void Display::present() {}
+bool Leds::button(Button, Byte, bool) { return true; }
+bool Leds::pad(unsigned, Byte, Byte, Byte) { return true; }
 
 namespace {
 
@@ -79,15 +89,15 @@ void press(Controller& c, Button b, unsigned now = 0)
     button(c, b, false, now);
 }
 
-void turn(Controller& c, InputKind kind, unsigned index, int delta)
+void turn(Controller& c, InputKind kind, unsigned index, int delta, unsigned now = 0)
 {
-    c.input({kind, static_cast<Byte>(index), 0, static_cast<std::int16_t>(delta), 0}, 0);
+    c.input({kind, static_cast<Byte>(index), 0, static_cast<std::int16_t>(delta), 0}, now);
 }
 
-void keyTap(Controller& c, Byte index)
+void keyTap(Controller& c, Byte index, unsigned now = 0)
 {
-    c.input({InputKind::keyOn, index, 90, 0, 0}, 0);
-    c.input({InputKind::keyOff, index, 0, 0, 0}, 0);
+    c.input({InputKind::keyOn, index, 90, 0, 0}, now);
+    c.input({InputKind::keyOff, index, 0, 0, 0}, now);
 }
 
 void clear(Controller& c)
@@ -244,6 +254,150 @@ void hostSmoke()
     press(c, Button::daw, 1615);
     assert(c.selected() == 15);
     std::puts("DAW startup, display, Pad routing, transport feedback and NKS controls OK");
+}
+
+void panelSmoke()
+{
+    for (unsigned cable : {1u, 3u}) {
+        Controller c;
+        c.begin(defaults(), cable == 1 ? 0 : 15);
+        c.setUsb(true);
+        hostCommand(c, cable, 0x1c, {static_cast<Byte>(cable == 1 ? 2 : 3)});
+
+        const auto hostRow = [&](Byte character) {
+            hostCommand(c, cable, 0x10, {0, 0, character});
+            drawPanel(c.view());
+            return frame;
+        };
+        const auto question = hostRow('?');
+        const auto space = hostRow(' ');
+        assert(question != space);
+        for (unsigned ch = 33; ch < 127; ++ch) {
+            const auto rendered = hostRow(ch);
+            assert(rendered != space);
+            if (ch != '?') assert(rendered != question);
+        }
+        assert(hostRow(0x7f) == space && hostRow(0x01) == space);
+        assert(hostRow('a') != hostRow('A'));
+        std::vector<Byte> longRow{0, 0};
+        for (Byte byte = 'A'; byte <= 'Z'; ++byte) longRow.push_back(byte);
+        for (Byte byte = 'a'; byte <= 'f'; ++byte) longRow.push_back(byte);
+        hostCommand(c, cable, 0x10, longRow);
+        drawPanel(c.view());
+        const auto start = frame;
+        c.advance(1499);
+        drawPanel(c.view());
+        assert(frame == start);
+        c.advance(1500);
+        drawPanel(c.view());
+        assert(frame != start);
+        c.advance(1501);
+        hostCommand(c, cable, 0x10, longRow);
+        drawPanel(c.view());
+        assert(frame == start);
+
+        constexpr unsigned time = 1600;
+        std::vector<Byte> parameters(128, ' ');
+        std::memcpy(parameters.data(), "Freq (A)", 8);
+        parameters[64] = '>';
+        parameters[65] = 0x7f;
+        parameters[66] = '?';
+        hostCommand(c, cable, 0x1d, parameters);
+        turn(c, InputKind::knob, 0, 1, time);
+        assert(c.view().hostParameter);
+        drawPanel(c.view());
+        const auto parameter = frame;
+        parameters[65] = ' ';
+        hostCommand(c, cable, 0x1d, parameters);
+        drawPanel(c.view());
+        assert(frame == parameter);
+        parameters[65] = '?';
+        hostCommand(c, cable, 0x1d, parameters);
+        drawPanel(c.view());
+        assert(frame != parameter);
+
+        // The local clock menu remains usable while the host owns the home display.
+        button(c, Button::shift, true, time);
+        press(c, Button::arp, time);
+        button(c, Button::shift, false, time);
+        assert(std::string_view(c.view().title) == "Arp Setup" && !c.view().hostLines);
+        turn(c, InputKind::encoder, 0, 8, time);
+        const auto clock = c.view();
+        assert(std::string_view(clock.parameter) == "Clock" && std::string_view(clock.displayValue) == "Int");
+        assert(std::string_view(clock.previousParameter) == "Rnd%" && std::string_view(clock.nextParameter) == "Gate");
+        press(c, Button::encoder, time);
+        turn(c, InputKind::encoder, 0, 1, time);
+        press(c, Button::encoder, time);
+        press(c, Button::daw, time);
+        assert(c.view().external && !c.view().title[0] && c.view().hostLines);
+        assert(c.selected() == (cable == 1 ? 0u : 15u));
+
+        button(c, Button::arp, true, time);
+        keyTap(c, 24, time);
+        assert(std::string_view(c.view().parameter) == "Clock" && !c.view().external);
+        turn(c, InputKind::knob, 5, 1, time);
+        assert(c.view().external && std::string_view(c.view().displayValue) == "Ext");
+        c.advance(time + 600);
+        button(c, Button::arp, false, time + 600);
+        assert(!c.view().title[0] && c.view().hostLines && c.buttonLight(Button::arp) == 2);
+        button(c, Button::noteRepeat, true, time + 610);
+        assert(std::string_view(c.view().title) == "Note Repeat");
+        keyTap(c, 24, time + 610);
+        assert(!c.view().external && std::string_view(c.view().parameter) == "Clock");
+        button(c, Button::noteRepeat, false, time + 1210);
+        assert(!c.view().title[0] && c.buttonLight(Button::noteRepeat) == 2);
+    }
+    std::puts("DAW/NKS framebuffer characters, Clock menu and temporary configuration OK");
+}
+
+void buttonLights()
+{
+    Controller c;
+    constexpr Button dimButtons[] = {Button::octaveDown, Button::octaveUp, Button::arp,
+        Button::latch, Button::noteRepeat, Button::tap, Button::minus, Button::plus,
+        Button::shift, Button::undo, Button::loop, Button::play, Button::record, Button::overdub};
+    for (unsigned slot : {0u, 1u, 2u, 15u}) {
+        c.begin(defaults(), slot);
+        std::printf("%u %u ", c.buttonLight(Button::daw), c.buttonLight(Button::daw, true));
+        std::printf("%u %u ", c.buttonLight(Button::bank), c.buttonLight(Button::bank, true));
+        press(c, Button::bank);
+        std::printf("%u %u\n", c.buttonLight(Button::bank), c.buttonLight(Button::bank, true));
+    }
+    c.begin(defaults(), 2);
+    for (auto button : dimButtons) assert(c.buttonLight(button) == 2);
+    button(c, Button::shift, true, 1);
+    press(c, Button::latch, 1);
+    assert(c.buttonLight(Button::shift) == 32 && c.buttonLight(Button::latch) == 32);
+    button(c, Button::shift, false, 1);
+    assert(c.buttonLight(Button::shift) == 2 && c.buttonLight(Button::latch) == 2);
+    press(c, Button::latch, 1);
+    assert(c.buttonLight(Button::latch) == 32);
+    press(c, Button::octaveUp, 10);
+    press(c, Button::octaveUp, 10);
+    assert(c.buttonLight(Button::octaveUp) == 0 && c.buttonLight(Button::octaveDown) == 2);
+    c.advance(310);
+    assert(c.buttonLight(Button::octaveUp) == 32);
+    c.advance(610);
+    assert(c.buttonLight(Button::octaveUp) == 0);
+    c.advance(1010);
+    assert(c.buttonLight(Button::octaveUp) == 32);
+    press(c, Button::play, 1011);
+    assert(c.buttonLight(Button::play) == 2);
+}
+
+void buttonTrace(Byte mode)
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    c.advance(123);
+    c.receive({0x19, static_cast<Byte>(0x90 | mode), 76, 127});
+    for (unsigned t = 0; t <= 1300; ++t) {
+        c.advance(123 + t);
+        if (t % 5 == 0) std::printf("%u ", c.buttonLight(Button::play));
+    }
+    c.receive({0x19, static_cast<Byte>(0x90 | mode), 76, 0});
+    std::printf("%u\n", c.buttonLight(Button::play));
 }
 
 void hostHeartbeat()
@@ -547,7 +701,7 @@ void arpGrid(Byte mode, Byte octaves, Byte mutate, const std::vector<Byte>& patt
         button(c, Button::shift, true, 0);
         press(c, Button::arp);
         button(c, Button::shift, false, 0);
-        turn(c, InputKind::encoder, 0, 11);
+        turn(c, InputKind::encoder, 0, 6);
         press(c, Button::encoder);
         turn(c, InputKind::encoder, 0, static_cast<int>(mutate) - 50);
         press(c, Button::daw);
@@ -622,6 +776,9 @@ int main(int argc, char** argv)
     const std::string_view command = argv[1];
     if (command == "smoke") smoke();
     if (command == "host-smoke") hostSmoke();
+    if (command == "panel-smoke") panelSmoke();
+    if (command == "button-lights") buttonLights();
+    if (command == "button-trace" && argc == 3) buttonTrace(std::atoi(argv[2]));
     if (command == "host-heartbeat") hostHeartbeat();
     if (command == "timing-smoke") timingSmoke();
     if (command == "pattern-smoke") patternSmoke();
