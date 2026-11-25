@@ -1,6 +1,6 @@
 # MPK mini IV 固件 UI 预览工具
 
-直接在电脑上编译固件的 C++ 显示代码，通过面板输入和模拟 USB MIDI 消息触发实际绘制函数。用 r23 可导出 **8 组、121 张**画面，覆盖当前控制器定义的 16 种页面状态。默认输出分组总览，也可以导出逐张 160×80 PNG。r20 到 r22 可导出 116 张。
+直接在电脑上编译固件的 C++ 显示代码，通过面板输入和模拟 USB MIDI 消息触发实际绘制函数。用 r23 可导出 **8 组、122 张**画面，覆盖当前控制器定义的 16 种页面状态。默认输出分组总览，也可以导出逐张 160×80 PNG。r20 到 r22 可导出 117 张。
 
 ## 运行
 
@@ -20,7 +20,7 @@ python preview.py "../mpk4-v143-r23" --group home --group hosts -o "r23-controls
 | `programs` | Load、Save To、Program Edit 入口、保存等待、成功和写保护提示 |
 | `global` | Global 全部字段与代表性编辑态 |
 | `arp` | Arp Setup 全部字段、代表性编辑态和外部时钟选择 |
-| `performance` | Note Repeat、Chord、Scale 的全部字段与代表性编辑态 |
+| `performance` | Note Repeat、Chord、Scale 的全部字段与代表性编辑态，包括 `Non-S` 选中 `Trans` |
 | `pattern` | Pattern Edit 全部字段、槽选择与保存确认 |
 | `editors` | Pad／Knob Edit 全部字段、Pad Bank B、编辑态切换旋钮目标 |
 | `hosts` | DAW／SIC／NKS 基础画面、旋钮转动后的画面、DAW 弹窗与释放、NKS 小字行清除 |

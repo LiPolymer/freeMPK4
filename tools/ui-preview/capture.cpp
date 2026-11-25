@@ -326,6 +326,13 @@ void performance(const Group& group)
     Panel scale;
     scale.shiftPad(7);
     group.menu(scale, Screen::scale, "scale", "Scale Setup", {"Key", "Scale"});
+    scale.field("Non-S");
+    scale.press(Button::encoder);
+    scale.turn(-1);
+    const auto selection = scale.controller.view();
+    require(selection.editing && selection.displayValue && std::string_view(selection.displayValue) == "Trans",
+            "Scale Setup did not enter Non-S edit with Trans selected");
+    group.shot(scale, "scale-non-s-trans", "Scale Setup / Non-S [Trans]", Screen::scale);
 }
 
 void pattern(const Group& group)
