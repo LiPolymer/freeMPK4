@@ -213,9 +213,9 @@ void hostSmoke()
     turn(c, InputKind::knob, 0, 1);
     assert(c.view().hostParameter && std::string_view(c.view().hostParameter->value.data()) == "18%");
     c.advance(1600);
-    assert(!c.view().hostParameter && c.view().hostLines);
+    assert(c.view().hostParameter && c.view().hostLines);
     hostCommand(c, 1, 0x15, {2, 0});
-    assert(lines[2].text[0] == 0);
+    assert(!c.view().hostParameter && lines[2].text[0] == 0);
     clear(c);
     turn(c, InputKind::knob, 0, 1);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 24, 1}}));
@@ -622,14 +622,14 @@ void dawReturnTitle()
             drawPanel(c.view());
             assert(std::string_view(c.view().name) == "DAW" && frame == dawFrame);
 
-            // The same handshake title is still used in a DAW parameter popup.
+            // A DAW parameter popup can arrive before the host has sent a header row.
             std::vector<Byte> parameters(128, 0);
             parameters[0] = 'K';
             parameters[64] = '1';
             hostCommand(c, 1, 0x1d, parameters);
             turn(c, InputKind::knob, 0, 1, 20);
-            assert(c.view().hostParameter && std::string_view(c.view().name) == "g");
-            c.advance(1520);
+            assert(c.view().hostParameter && std::string_view(c.view().name) == "DAW");
+            c.advance(3020);
             drawPanel(c.view());
             assert(!c.view().hostParameter && frame == dawFrame);
 
@@ -651,6 +651,64 @@ void dawReturnTitle()
     hostCommand(c, 2, 0x6d, {'X'});
     assert(std::string_view(c.view().name) == "X");
     std::puts("DAW return from SIC/NKS keeps the loaded slot title until host content arrives");
+}
+
+void dawKnobOverlay()
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    std::vector<Byte> title{2, 'H', 'O', 'S', 'T', ' ', 'I', 'D'};
+    title.resize(17, 0);
+    hostCommand(c, 1, 0x1c, title);
+    const std::string_view track = "1-808 Core Kit";
+    std::vector<Byte> header{3, 0};
+    header.insert(header.end(), track.begin(), track.end());
+    hostCommand(c, 1, 0x14, {3, 0, 1, 31, 63, 31, 0, 50, 18});
+    hostCommand(c, 1, 0x10, header);
+    hostCommand(c, 1, 0x10, {3, 1, 'M', 'A', 'C', 'R', 'O'});
+    hostCommand(c, 1, 0x14, {0, 4, 0, 31, 63, 31, 1, 4, 31});
+    drawPanel(c.view());
+    const auto home = frame;
+
+    std::vector<Byte> parameters(128, 0);
+    std::memcpy(parameters.data(), "Low Gain", 8);
+    std::memcpy(parameters.data() + 64, "-1.0 dB", 7);
+    hostCommand(c, 1, 0x1d, parameters);
+    turn(c, InputKind::knob, 0, 1, 100);
+    drawPanel(c.view());
+
+    constexpr auto width = Display::width;
+    assert(std::equal(frame.begin(), frame.begin() + width * 24, home.begin()));
+    assert(std::equal(frame.begin() + width * 72, frame.end(), home.begin() + width * 72));
+    for (const int top : {24, 48}) {
+        int left = width, right = -1;
+        for (int y = top; y < top + 24; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const auto pixel = frame[y * width + x];
+                assert(pixel == 0 || pixel == 0xffff);
+                if (pixel) {
+                    left = std::min(left, x);
+                    right = std::max(right, x);
+                }
+            }
+        }
+        assert(left > 0 && right > left && std::abs(left + right - (width - 1)) <= 6);
+    }
+    const auto firstValue = frame;
+    parameters[65] = '2';
+    hostCommand(c, 1, 0x1d, parameters);
+    drawPanel(c.view());
+    assert(std::equal(frame.begin(), frame.begin() + width * 48, firstValue.begin()));
+    assert(frame != firstValue);
+    c.advance(3099);
+    assert(c.view().hostParameter);
+    drawPanel(c.view());
+    assert(std::equal(frame.begin(), frame.begin() + width * 24, home.begin()));
+    c.advance(3100);
+    drawPanel(c.view());
+    assert(!c.view().hostParameter && frame == home);
+    std::puts("DAW knob overlay keeps the host header and centers live parameter text in two rows");
 }
 
 void panelSmoke()
@@ -1550,6 +1608,7 @@ int main(int argc, char** argv)
     if (command == "nks-knob-negotiation") nksKnobNegotiation();
     if (command == "daw-screen-handoff") dawScreenHandoff();
     if (command == "daw-return-title") dawReturnTitle();
+    if (command == "daw-knob-overlay") dawKnobOverlay();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();
     if (command == "host-mixed-rows") hostMixedRows();

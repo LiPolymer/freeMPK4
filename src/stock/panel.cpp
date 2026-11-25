@@ -91,15 +91,29 @@ const Byte* glyph(unsigned char c)
     return braces[c - '{'];
 }
 
-void text(Display::Canvas& canvas, int x, int y, int scale, Rgb565 colour, const char* label, int limit = 30)
+bool blankGlyph(unsigned char character)
 {
-    for (int i = 0; i < limit && label[i] && x < Display::width; ++i, x += 6 * scale) {
-        if (x + 5 * scale <= 0) continue;
-        const auto* pixels = glyph(label[i]);
-        for (int col = 0; col < 5; ++col)
-            for (int row = 0; row < 7; ++row)
-                if ((pixels[col] >> row) & 1)
-                    canvas.fillRect(x + col * scale, y + row * scale, scale, scale, colour);
+    return character <= ' ' || character > '~';
+}
+
+int textWidth(const char* label, int count, int scale, bool compactSpaces)
+{
+    const int spaces = compactSpaces ? std::count_if(label, label + count, blankGlyph) : 0;
+    return (6 * count - 3 * spaces) * scale;
+}
+
+void text(Display::Canvas& canvas, int x, int y, int scale, Rgb565 colour, const char* label, int limit = 30,
+          bool compactSpaces = false)
+{
+    for (int i = 0; i < limit && label[i] && x < Display::width; ++i) {
+        if (x + 5 * scale > 0) {
+            const auto* pixels = glyph(label[i]);
+            for (int col = 0; col < 5; ++col)
+                for (int row = 0; row < 7; ++row)
+                    if ((pixels[col] >> row) & 1)
+                        canvas.fillRect(x + col * scale, y + row * scale, scale, scale, colour);
+        }
+        x += (compactSpaces && blankGlyph(label[i]) ? 3 : 6) * scale;
     }
 }
 
@@ -116,8 +130,10 @@ constexpr Button panelButtons[] = {Button::octaveDown, Button::octaveUp, Button:
 void drawPanel(const View& view)
 {
     Display::draw([&](Display::Canvas& canvas) {
-        canvas.clear(view.hostLines && !view.hostParameter ? 0 : background);
-        if (view.hostParameter) {
+        const bool daw = view.slot == 1;
+        const bool dawOverlay = daw && view.hostParameter;
+        canvas.clear(view.hostLines && (!view.hostParameter || dawOverlay) ? 0 : background);
+        if (view.hostParameter && !dawOverlay) {
             text(canvas, 7, 12, 1, label, view.name, 16);
             text(canvas, 7, 31, 1, accent, view.hostParameter->name.data());
             text(canvas, 7, 49, 2, foreground, view.hostParameter->value.data());
@@ -139,7 +155,7 @@ void drawPanel(const View& view)
                 if (!row.visible) continue;
                 const int scale = row.scale();
                 const auto count = static_cast<int>(std::strlen(row.text.data()));
-                const int width = count * 6 * scale;
+                const int width = textWidth(row.text.data(), count, scale, daw);
                 const auto elapsed = view.now - row.updatedAt;
                 int x = 2;
                 if (width > Display::width) {
@@ -150,12 +166,10 @@ void drawPanel(const View& view)
                 } else if (row.alignment == 1) x = (Display::width - width) / 2;
                 else if (row.alignment == 2) x = Display::width - width - 2;
                 canvas.fillRect(0, i * row.height(), Display::width, row.height(), row.background);
-                text(canvas, x, row.textTop(i), scale, row.foreground, row.text.data(), count);
+                text(canvas, x, row.textTop(i), scale, row.foreground, row.text.data(), count, daw);
             }
-            return;
-        }
-        char buffer[28];
-        if (view.title[0]) {
+        } else if (view.title[0]) {
+            char buffer[28];
             text(canvas, 7, 6, 1, accent, view.title);
             canvas.fillRect(7, 18, 146, 1, label);
             if (view.parameter) {
@@ -177,6 +191,7 @@ void drawPanel(const View& view)
                 text(canvas, 7, 46, std::strlen(view.name) <= 12 ? 2 : 1, foreground, view.name, 16);
             }
         } else {
+            char buffer[28];
             std::snprintf(buffer, sizeof buffer, "%02d", view.slot);
             text(canvas, 7, 7, 1, accent, buffer);
             text(canvas, 7, 29, std::strlen(view.name) <= 12 ? 2 : 1, foreground, view.name, 16);
@@ -184,6 +199,18 @@ void drawPanel(const View& view)
             if (view.external) std::snprintf(buffer, sizeof buffer, "BPM  EXT");
             else std::snprintf(buffer, sizeof buffer, "BPM  %d", view.tempo);
             text(canvas, 7, 64, 1, label, buffer);
+        }
+        if (dawOverlay) {
+            // DAW's parameter layer replaces rows 1 and 2 of the large host display.
+            constexpr int rowHeight = 24, scale = 2;
+            canvas.fillRect(0, rowHeight, Display::width, 2 * rowHeight, 0);
+            const char* lines[] = {view.hostParameter->name.data(), view.hostParameter->value.data()};
+            for (int i = 0; i < 2; ++i) {
+                const auto count = static_cast<int>(std::strlen(lines[i]));
+                const int width = textWidth(lines[i], count, scale, true);
+                const int y = (i + 1) * rowHeight + (rowHeight - 7 * scale) / 2;
+                text(canvas, (Display::width - width) / 2, y, scale, 0xffff, lines[i], count, true);
+            }
         }
     });
 }

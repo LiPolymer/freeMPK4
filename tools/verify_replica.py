@@ -344,6 +344,42 @@ def check_screen_heartbeat(stock, pristine, image, native):
     print("Screen heartbeat, ownership timeout and host reacquisition regression passed")
 
 
+def check_stock_daw_overlay(stock, pristine, image):
+    fields = b"Low Gain" + bytes(56) + b"-1.0 dB\0" + bytes(56)
+    reference_session(stock, pristine, image, 0, [
+        (1, vendor_message(0x1C, 2)),
+        (1, vendor_message(0x14, 3, 0, 1, 31, 63, 31, 0, 50, 18)),
+        (1, vendor_message(0x10, 3, 0, *b"1-808 Core Kit")),
+        (1, vendor_message(0x1D, *fields)),
+    ], configured=True)
+    assert bytes(stock.mem_read(RAM + 0x10038, 16)) == b"Low Gain-1.0 dB\0"
+    stock.mem_write(RAM + 0x105B2, b"\x01")
+    rows = []
+
+    def capture_row(machine, _address, _size, _user):
+        registers = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
+        index, font, alignment, pointer = (machine.reg_read(reg) for reg in registers)
+        foreground, background = struct.unpack("<II", machine.mem_read(machine.reg_read(UC_ARM_REG_SP), 8))
+        label = bytes(machine.mem_read(pointer, 33)).split(b"\0")[0]
+        rows.append((index, font, alignment, foreground, background, label))
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hook = stock.hook_add(UC_HOOK_CODE, capture_row, begin=0x08014D56, end=0x08014D56)
+    try:
+        call(stock, 0x08010174)
+        assert rows == [(0, 3, 1, 0xffff, 0x0652, b"1-808 Core Kit")], rows
+        rows.clear()
+        call(stock, 0x08011C7A, RAM + 0x10038)
+        assert stock.mem_read(RAM + 0x105E3, 1)[0] == 4
+        stock.mem_write(RAM + 0x105AC, b"\x00")
+        call(stock, 0x08011786)
+        assert rows == [(1, 3, 1, 0xffff, 0, b"Low Gain"), (2, 3, 1, 0xffff, 0, b"-1.0 dB")], rows
+        assert struct.unpack("<Q", stock.mem_read(RAM + 0x340, 8))[0] == 150_000
+    finally:
+        stock.hook_del(hook)
+    print("Stock DAW parameter overlay updates centered white rows 1 and 2 for 3 seconds")
+
+
 def check_host_row_geometry(stock, pristine, image):
     fills = []
 
@@ -469,6 +505,7 @@ def check_controller(stock, image, exe):
     print(native("nks-knob-negotiation"))
     print(native("daw-screen-handoff"))
     print(native("daw-return-title"))
+    print(native("daw-knob-overlay"))
     print(native("global-effects"))
     print(native("panel-smoke"))
     print(native("host-row-clear"))
@@ -515,6 +552,7 @@ def check_controller(stock, image, exe):
     check_host_sessions(stock, pristine, image, native)
     check_stock_knob_output(stock, pristine, image)
     check_screen_heartbeat(stock, pristine, image, native)
+    check_stock_daw_overlay(stock, pristine, image)
     check_host_row_geometry(stock, pristine, image)
     check_pitch(stock, pristine, native)
     check_repeat_grid(stock, native)

@@ -592,7 +592,7 @@ void Controller::knob(unsigned index, int delta)
     if (route == 0 || route == 2 || route == 3) send(mainPort, 0xb0, config.cc, data);
     if (route >= 1 && route <= 3) send(route, 0xb0, config.cc, data);
     lastKnob_ = index;
-    parameterExpires_ = now_ + 1500;
+    parameterExpires_ = now_ + (selected_ == 0 ? 3000 : 1500);
 }
 
 void Controller::setKnobMode(Byte mode)
@@ -1065,7 +1065,7 @@ View Controller::view() const
             if (static_cast<std::int32_t>(parameterExpires_ - now_) > 0 &&
                 (parameter.name[0] || parameter.value[0])) hostParameter = &parameter;
             // The local DAW home uses the loaded program name until host content is drawn.
-            if ((selected_ != 0 || hostLines || hostParameter) &&
+            if ((selected_ != 0 || hostLines) &&
                 hostNameVisible_[profile] && hostNames_[profile][0]) name = hostNames_[profile].data();
         }
     }
