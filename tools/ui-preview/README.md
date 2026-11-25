@@ -4,7 +4,7 @@
 
 ## 运行
 
-需要 Python 3、Pillow 和支持 C++17 的电脑端编译器。Windows 可用 MSYS2 UCRT64 的 `g++`，确保能在当前终端找到。已有 Clang 时可传入 `--cxx clang++`。输入目录是包含 `src/stock` 和 `include` 的复刻固件源码根目录。整个过程可在无设备的环境运行。
+需要 Python 3、Pillow 和支持 C++17 的电脑端编译器。Windows 可用 MSYS2 UCRT64 的 `g++`，确保能在当前终端找到。已有 Clang 时可传入 `--cxx clang++`。输入目录是复刻固件源码根目录，支持 BSP 库布局和旧版源码布局。整个过程可在无设备的环境运行。
 
 ```sh
 python -m pip install -r tools/ui-preview/requirements.txt

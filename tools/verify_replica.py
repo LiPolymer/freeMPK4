@@ -1435,10 +1435,12 @@ def main():
     check_compiled_undo(stock, firmware, sym, image)
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / ("replica.exe" if os.name == "nt" else "replica")
+        bsp = Path("lib/mpk4-bsp")
         sources = ("src/stock/controller.cpp", "src/stock/program.cpp", "src/stock/sysex.cpp",
-                   "src/stock/panel.cpp", "src/display.cpp", "tests/replica_host.cpp")
+                   "src/stock/panel.cpp", str(bsp / "src/display.cpp"), "tests/replica_host.cpp")
         subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O2",
-                        "-Iinclude", "-Isrc/stock", "-Isrc/hal", *sources, "-o", str(exe)],
+                        f"-I{bsp / 'include'}", "-Isrc/stock", f"-I{bsp / 'src/hal'}",
+                        *sources, "-o", str(exe)],
                        cwd=ROOT, check=True)
         check_controller(stock, image, exe)
 

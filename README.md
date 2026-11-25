@@ -4,7 +4,7 @@
 
 ## 版本历史
 
-默认分支 `main` 以 r28 固件源码为基线。历史按原始 BSP 和历次交付快照重建，`bsp` 与 `r1` 至 `r28` 对应各版源码。可以用 `git log --oneline --decorate` 浏览，或用 `git diff r27 r28` 比较。提交时间是归档重建时间。
+`bsp` 和 `r1` 至 `r28` 的历史按原始 BSP 和历次交付快照重建。`r29` 是拆分 BSP 之前的行为基线，后续在 `main` 继续提交。可以用 `git log --oneline --decorate` 浏览，或用 `git diff r27 r28` 比较。提交时间是归档重建时间。
 
 - [RECONSTRUCTION.md](RECONSTRUCTION.md) 记录原厂对照和剩余差异。
 - [HOST_MODE_FLOW.md](HOST_MODE_FLOW.md) 记录宿主切换、控制路由和屏幕接管。
@@ -19,7 +19,7 @@
 pio run -e mpk4
 ```
 
-构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。默认入口在 `src/stock/main.cpp`。运行 `pio run -e bringup` 可编译原 BSP 的硬件自检示例。
+构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。默认入口在 `src/stock/main.cpp`。运行 `pio run -e bringup` 可编译 `src/bringup/main.cpp` 的硬件自检。两个环境共用 `lib/mpk4-bsp/` 本地库。
 
 构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
 

@@ -7,7 +7,7 @@
 | 路径 | 用途 |
 | --- | --- |
 | `src/stock/` | 演奏状态机、板载菜单、MIDI 路由、SysEx、预设与持久化 |
-| `src/hal/`、`include/mpk4/` | 从所给 BSP 延伸的硬件抽象、USB 描述符与输入处理 |
+| `lib/mpk4-bsp/` | 从所给 BSP 延伸的本地库，提供硬件抽象、USB 描述符和输入处理 |
 | `.pio/build/mpk4/firmware.elf` | ARM ELF，包含用于核对的符号 |
 | `.pio/build/mpk4/firmware.bin` | 裸应用，链接基址 `0x0800C000` |
 | `.pio/build/mpk4/mpk4_app_package.bin` | 给 `tools/mpk4_flash.py` 的应用包，结合原厂 v1.43 文件生成整片镜像 |

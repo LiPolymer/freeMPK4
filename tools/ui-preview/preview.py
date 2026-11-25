@@ -8,13 +8,7 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
 
-SOURCES = (
-    "src/stock/controller.cpp",
-    "src/stock/program.cpp",
-    "src/stock/sysex.cpp",
-    "src/stock/panel.cpp",
-    "src/display.cpp",
-)
+APP_SOURCES = ("controller.cpp", "program.cpp", "sysex.cpp", "panel.cpp")
 
 GROUPS = {
     "home": "Home and local feedback",
@@ -28,12 +22,12 @@ GROUPS = {
 }
 
 
-def capture(project, compiler, directory, selected):
+def capture(project, compiler, directory, selected, sources, includes):
     runner = directory / ("capture.exe" if os.name == "nt" else "capture")
     harness = Path(__file__).resolve().with_name("capture.cpp")
     subprocess.run(
-        [compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Iinclude",
-         "-Isrc/stock", "-Isrc/hal", *SOURCES, str(harness), "-o", str(runner)],
+        [compiler, "-std=c++17", "-O2", "-Wall", "-Wextra",
+         *(f"-I{path}" for path in includes), *sources, str(harness), "-o", str(runner)],
         cwd=project,
         check=True,
     )
@@ -92,7 +86,7 @@ def montage(directory, output, frame_output, screens):
 
 def main():
     parser = argparse.ArgumentParser(description="Render MPK mini IV panel screenshots from a firmware source tree.")
-    parser.add_argument("project", type=Path, help="extracted firmware project containing src/stock")
+    parser.add_argument("project", type=Path, help="firmware source root")
     parser.add_argument("-o", "--output", type=Path, default=Path("MPK-mini-IV-UI-preview.png"),
                         help="output PNG path")
     parser.add_argument("--frames", type=Path, help="also save each original-size PNG into this directory")
@@ -100,7 +94,12 @@ def main():
     parser.add_argument("--cxx", default=os.environ.get("CXX", "g++"), help="host C++17 compiler executable")
     args = parser.parse_args()
 
-    missing = [source for source in SOURCES if not (args.project / source).is_file()]
+    project = args.project.resolve()
+    app = Path("src/stock")
+    bsp = Path("lib/mpk4-bsp") if (project / "lib/mpk4-bsp/library.json").is_file() else Path(".")
+    sources = [str(app / name) for name in APP_SOURCES] + [str(bsp / "src/display.cpp")]
+    includes = (app, bsp / "include", bsp / "src/hal")
+    missing = [source for source in sources if not (project / source).is_file()]
     if missing:
         parser.error("project source files missing: " + ", ".join(missing))
     compiler = shutil.which(args.cxx)
@@ -109,7 +108,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="mpk4-preview-") as temp:
             directory = Path(temp)
-            screens = capture(args.project.resolve(), str(Path(compiler).absolute()), directory, args.group or GROUPS)
+            screens = capture(project, str(Path(compiler).absolute()), directory, args.group or GROUPS, sources, includes)
             montage(directory, args.output, args.frames, screens)
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"Preview generation failed (exit code {error.returncode}).\n")

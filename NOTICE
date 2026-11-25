@@ -54,16 +54,16 @@ Akai's own public installer (or from a file you already have) and checks against
 
 Third-party code (vendor)
 -------------------------
-TinyUSB 0.21.0 (vendor/tinyusb, github.com/hathach/tinyusb)
+TinyUSB 0.21.0 (lib/mpk4-bsp/vendor/tinyusb, github.com/hathach/tinyusb)
   MIT License. Copyright (c) 2012-2026, hathach (tinyusb.org) and contributors.
-  Full text: vendor/tinyusb/LICENSE. Individual files carry their own copyright lines.
+  Full text: lib/mpk4-bsp/vendor/tinyusb/LICENSE. Individual files carry their own copyright lines.
 
-ArteryTek AT32F402/405 firmware library v2.1.5 (vendor/at32f402_405,
+ArteryTek AT32F402/405 firmware library v2.1.5 (lib/mpk4-bsp/vendor/at32f402_405,
 github.com/ArteryTek/AT32F402_405_Firmware_Library)
-  BSD 3-Clause License. Copyright (c) 2022, Artery-MCU. Full text: vendor/at32f402_405/LICENSE.
+  BSD 3-Clause License. Copyright (c) 2022, Artery-MCU. Full text: lib/mpk4-bsp/vendor/at32f402_405/LICENSE.
   The driver files also carry Artery Technology's own notice in their headers.
 
-Arm CMSIS core headers (vendor/at32f402_405/cmsis: cmsis_compiler.h, cmsis_gcc.h, cmsis_version.h,
+Arm CMSIS core headers (lib/mpk4-bsp/vendor/at32f402_405/cmsis: cmsis_compiler.h, cmsis_gcc.h, cmsis_version.h,
 core_cm4.h, mpu_armv7.h)
   Apache License 2.0. Copyright (c) 2009-2022 Arm Limited.
-  Full text: vendor/at32f402_405/cmsis/LICENSE-Apache-2.0.
+  Full text: lib/mpk4-bsp/vendor/at32f402_405/cmsis/LICENSE-Apache-2.0.
