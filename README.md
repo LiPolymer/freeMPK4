@@ -1,4 +1,4 @@
-# MPK mini IV v1.43 复刻工程
+# MPK mini IV v1.43 复刻工程 r2
 
 以用户提供的 256 KiB v1.43 镜像为参照，使用 OPEN MPK4 C++ BSP 重写应用，目标硬件为 AT32F405RCT7。默认编译复刻应用，原 BSP 自检示例仍可单独构建。应用代码、打包方式、对照结果和剩余差异见 [RECONSTRUCTION.md](RECONSTRUCTION.md)。
 
@@ -15,6 +15,12 @@ pio run -e mpk4
 构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
 
 ## 使用
+
+复刻应用沿用原有的面板入口。按住 **ARP** 可用琴键选择时值、方向和八度，也可以用面板上标有 **PATTERN**、**EDIT**、**SYNC** 的琴键切换 Pattern、打开编辑页或切换时钟。按住 **NOTE REPEAT** 后按时值键可改变 Pad 连击速度。Pattern 编辑用两组 Pad，**View** 可以切换重音、延音和 Ratchet。当前编辑的 Pattern 可以通过 SysEx `0x6B` 读取和替换。
+
+DAW、Plugin 和 Software Control 分别走 USB MIDI 线缆 1、2、3，琴键和常规 MIDI 使用线缆 0。宿主脚本可以申请驱动屏幕、设置旋钮标签和读写模式。复刻应用可处理 NKS 模式请求和面板控制消息。预设索引、参数映射和浏览器来自电脑上的宿主软件。
+
+下面是直接使用 BSP 接口的最小示例。
 
 ```cpp
 #include "mpk4/bsp.hpp"
@@ -48,7 +54,7 @@ int main()
 | `Display` | 160 × 80 RGB565。单个 25 KiB DMA 帧缓冲。`draw()` 返回 `false` 时，调用方可下一轮重试。Canvas 仅在回调期间有效。 |
 | `UsbMidi` | USB MIDI 1.0 收发，支持主机到设备 5 条线缆、设备到主机 4 条及厂商 HID 模式探测。应用定期排空 `UsbMidi::read()`，可响应现有刷写器进入更新模式的 SysEx。 |
 | `DinMidi` | 31,250 baud DIN MIDI OUT。发送路径在定时器服务中。队列满时 `write()` 返回 `false`，调用方决定重试。 |
-| `MidiClock` | 24 PPQN 内部节拍，可选转发至 DIN 或供 LED 节拍提示使用。 |
+| `MidiClock` | BSP 的 24 PPQN 节拍接口，可选转发至 DIN 或供 LED 节拍提示使用。复刻应用由自己的 96 PPQN 演奏调度器驱动。 |
 
 正常用法是在主循环调用接口，`Board::poll()` 服务 USB 和输入，`Controls::read()` 取出事件。USB 写调用返回 `true` 代表已交给发送队列。上板示例固定使用 MIDI 通道 1，键盘起音为 MIDI 音高 48，按键同时发往 USB 与 DIN。屏幕展示键和 Pad 状态，最上方绿条表示 USB MIDI 已挂载，橙条表示未挂载。
 

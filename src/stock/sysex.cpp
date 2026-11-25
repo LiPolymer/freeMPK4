@@ -24,6 +24,11 @@ std::uint32_t rgb(const Byte* p)
     return component(p) << 16 | component(p + 2) << 8 | component(p + 4);
 }
 
+Rgb565 packed565(const Byte* p)
+{
+    return ((p[0] & 31) << 11) | ((p[1] & 63) << 5) | (p[2] & 31);
+}
+
 } // namespace
 
 void Controller::receive(const UsbMidiPacket& packet)
@@ -40,18 +45,11 @@ void Controller::receive(const UsbMidiPacket& packet)
     if (cable == dinCable) return;
 
     if (cin == 0x0f) {
-        if (!extClock_ || cable != 0) return;
-        switch (packet[1]) {
-        case 0xf8: if (externalRunning_) clockPulse(); break;
-        case 0xfa: resetRates(); externalRunning_ = true; break;
-        case 0xfb: externalRunning_ = true; break;
-        case 0xfc:
-            externalRunning_ = false;
-            releaseArp();
-            for (auto& pad : pads_) if (repeat_ && pad.mode == 0) padGate(pad, false);
-            break;
-        default: break;
-        }
+        externalClock(packet[1]);
+        return;
+    }
+    if (cin == 3 && packet[1] == 0xf2) {
+        externalClock(0xf2, ((packet[3] & 127) << 7) | (packet[2] & 127));
         return;
     }
 
@@ -75,13 +73,7 @@ void Controller::receive(const UsbMidiPacket& packet)
     }
     message.size = 0;
 
-    if ((cin == 8 || cin == 9) && cable == current_.bytes[0x10e] + 1u) {
-        const unsigned note = packet[2];
-        if (note < 36 || note > 51) return;
-        auto& pad = hostPadColours_[note - 36];
-        const auto colour = cin == 9 ? palette[packet[3] & 127] : 0;
-        pad = {colour, colour, true};
-    }
+    if (cin == 8 || cin == 9) hostFeedback(cable, packet);
 }
 
 void Controller::sysexBytes(unsigned cable, const Byte* data, unsigned n)
@@ -101,9 +93,26 @@ void Controller::reply(unsigned cable, Byte command, const Byte* data, unsigned 
     std::array<Byte, programSize + 9> message{
         midiStart, 0x47, deviceId_, 0x5d, command, static_cast<Byte>(n >> 7), static_cast<Byte>(n & 127)
     };
-    std::copy_n(data, n, message.begin() + 7);
+    if (n) std::copy_n(data, n, message.begin() + 7);
     message[n + 7] = midiEnd;
     sysexBytes(cable, message.data(), n + 8);
+}
+
+void Controller::screenStatus(unsigned cable, Byte profile)
+{
+    std::array<Byte, 17> response{profile};
+    if (profile) std::copy_n(hostNames_[profile - 1].begin(), 16, response.begin() + 1);
+    reply(cable, 0x19, response.data(), profile ? response.size() : 1);
+}
+
+void Controller::notifyProgramChange()
+{
+    if (!usbOnline_) return;
+    const Byte mode = selected_ < 2 || selected_ == 15 ? selected_ : 2;
+    const Byte profile = mode < 2 ? hostProfile() + 1 : 0;
+    for (unsigned cable = 1; cable <= 3; ++cable) reply(cable, 0x2d, &mode, 1);
+    for (unsigned cable = 1; cable <= 3; ++cable) screenStatus(cable, profile);
+    if (profile && screenOwner_ != profile) reply(selected_ + 1, 0x19, nullptr, 0);
 }
 
 Byte* Controller::parameter(unsigned index)
@@ -139,27 +148,37 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     deviceId_ = data[2];
     const Byte command = data[4];
     const Byte* payload = data + 7;
+    const auto profile = profileForCable[cable];
+    const Byte activeProfile = hostProfile() + 1;
     switch (command) {
     case 0x10:
-        if (cable >= 1 && cable <= 3 && size >= 2 && payload[0] < 4 && payload[1] < 5) {
-            auto& line = hostLabels_[profileForCable[cable]][payload[1]];
-            std::copy_n(payload + 2, std::min(size - 2, 32u), line.begin());
-            line[std::min(size - 2, 32u)] = 0;
-            hostLabelRow_[profileForCable[cable]] = payload[1];
-            labelExpires_ = now_ + 3500;
+        if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
+            auto& line = hostLines_[profile][payload[1]];
+            line.font = payload[0];
+            const auto chars = std::min(size - 2, 32u);
+            std::copy_n(payload + 2, chars, line.text.begin());
+            line.text[chars] = 0;
+            hostLabelRow_[profile] = payload[1];
         }
         break;
     case 0x11:
-        if (cable >= 1 && cable <= 3 && size == 2 && payload[0] < 5)
-            hostLabelRow_[profileForCable[cable]] = payload[0];
+        if (cable && size == 2 && payload[0] < 5) {
+            const auto colour = palette[payload[1]];
+            constexpr std::uint32_t darkText[] = {0x33133108, 0x00000033, 0x05e02e00, 0x00866006};
+            auto& line = hostLines_[profile][payload[0]];
+            line.foreground = (darkText[payload[1] / 32] >> (payload[1] % 32)) & 1 ? 0 : 0xffff;
+            line.background = rgb565(colour >> 16, colour >> 8, colour);
+            line.alignment = 1;
+        }
         break;
     case 0x12:
         if (size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
         break;
     case 0x13: {
-        if (size) break;
-        const auto& curve = curves_[keyCurve_];
-        Byte response[10] = {keyCurve_};
+        const auto index = size == 1 ? payload[0] : keyCurve_;
+        if (size > 1 || index >= curves_.size()) break;
+        const auto& curve = curves_[index];
+        Byte response[10] = {index};
         for (unsigned i = 0; i < 4; ++i) {
             response[1 + 2 * i] = (curve[i] >> 7) & 127;
             response[2 + 2 * i] = curve[i] & 127;
@@ -168,21 +187,77 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         reply(cable, command, response, sizeof response);
         break;
     }
-    case 0x19:
-        if (size == 17 && payload[0] >= 1 && payload[0] <= 3) {
-            constexpr unsigned profileForMode[] = {0, 0, 1, 2};
-            const auto profile = profileForMode[payload[0]];
-            std::copy_n(payload + 1, 16, hostNames_[profile].begin());
-            hostConnected_[profile] = true;
-        } else if (!size) {
-            const auto profile = hostProfile();
-            std::array<Byte, 17> response{};
-            if (profile >= 0) {
-                response[0] = profile + 1;
-                std::copy_n(hostNames_[profile].begin(), 16, response.begin() + 1);
-            }
-            reply(cable, command, response.data(), profile >= 0 ? response.size() : 1);
+    case 0x14:
+        if (cable && size == 9 && payload[0] <= 4 && payload[1] < 5 && payload[2] < 3) {
+            auto& line = hostLines_[profile][payload[1]];
+            line.font = payload[0];
+            line.alignment = payload[2];
+            line.foreground = packed565(payload + 3);
+            line.background = packed565(payload + 6);
         }
+        break;
+    case 0x15:
+        if (cable && size == 2 && payload[0] < 5 && payload[1] < 2) {
+            auto& line = hostLines_[profile][payload[0]];
+            line.text[0] = 0;
+            line.font = 2 * payload[1];
+        }
+        break;
+    case 0x19:
+    case 0x1c:
+        if (!size) {
+            if (command == 0x19) screenStatus(cable, activeProfile);
+        } else if (size == 1 || size == 17) {
+            const Byte request = payload[0];
+            if (size == 17 && request >= 1 && request <= 3)
+                std::copy_n(payload + 1, 16, hostNames_[request - 1].begin());
+            if (request == 3 && cable == 3) nksAvailable_ = true;
+            if (request && request == activeProfile) {
+                screenOwner_ = request;
+            } else if (!request && command == 0x1c) {
+                if (screenOwner_) hostLines_[screenOwner_ - 1].fill({});
+                if (cable == 3) nksAvailable_ = false;
+                screenOwner_ = 0;
+            }
+            if (command == 0x1c)
+                screenStatus(cable, screenOwner_ == activeProfile ? activeProfile : 0);
+        }
+        break;
+    case 0x1d:
+        if (cable && size == 128) {
+            for (unsigned i = 0; i < 8; ++i) {
+                auto& parameter = hostParameters_[profile][i];
+                std::copy_n(payload + 8 * i, 8, parameter.name.begin());
+                std::copy_n(payload + 64 + 8 * i, 8, parameter.value.begin());
+            }
+        }
+        break;
+    case 0x2a:
+        if (!size) reply(cable, command, &padMode_, 1);
+        if (size == 1 && payload[0] < 3) padMode_ = current_.bytes[0x16] = payload[0];
+        break;
+    case 0x2b:
+        if (!size) reply(cable, command, &current_.bytes[0x111], 1);
+        if (size == 1 && payload[0] < 2) current_.bytes[0x111] = payload[0];
+        break;
+    case 0x2c:
+        if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
+        if (size == 1 && payload[0] < 2) {
+            for (unsigned i = 0; i < knobValues_.size(); ++i)
+                current_.bytes[Program::knobOffset(i) + 3] = payload[0];
+        }
+        break;
+    case 0x2d:
+        if (!size) {
+            const Byte mode = selected_ == 15 ? 3 : selected_ < 2 ? selected_ : 2;
+            reply(cable, command, &mode, 1);
+        } else if (size == 1 && payload[0] < 4) {
+            if (payload[0] == 3) nksAvailable_ = true;
+            load(payload[0] == 3 ? 15 : payload[0]);
+        }
+        break;
+    case 0x2e:
+        if (size == 1 && payload[0] <= 4) padMuteRoute_ = payload[0];
         break;
     case 0x3a:
         if (cable == 2 && size == 0) reply(cable, command, &bank_, 1);
@@ -207,8 +282,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             std::copy(knobValues_.begin(), knobValues_.end(), response.begin());
             response[8] = bank_;
             response[9] = padMode_;
-            const auto profile = hostProfile();
-            response[10] = profile >= 0 && hostConnected_[profile] ? static_cast<Byte>(profile + 1) : 0;
+            response[10] = activeProfile == screenOwner_ ? screenOwner_ : 0;
             reply(cable, command, response.data(), response.size());
         }
         break;
@@ -296,8 +370,10 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         if (cable == (selected_ < 2 ? selected_ + 1 : selected_ == 15 ? 3u : 0u) && size % 13 == 0) {
             for (unsigned off = 0; off < size; off += 13) {
                 const auto* group = payload + off;
-                if (group[0] < hostPadColours_.size())
+                if (group[0] < hostPadColours_.size()) {
                     hostPadColours_[group[0]] = {rgb(group + 1), rgb(group + 7), true};
+                    hostPadModes_[group[0]] = 6;
+                }
             }
         }
         break;

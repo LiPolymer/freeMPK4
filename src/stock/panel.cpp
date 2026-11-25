@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "panel.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 namespace mpk4::stock {
 namespace {
@@ -27,6 +29,7 @@ constexpr Byte digits[][5] = {
 constexpr Byte other[][5] = {
     {0,0,0,0,0}, {0,0x36,0x36,0,0}, {8,8,8,8,8}, {8,8,0x3e,8,8},
     {0x14,0x7f,0x14,0x7f,0x14}, {0x20,0x10,8,4,2}, {0,0x60,0x60,0,0}, {0x02,0x01,0x59,0x09,0x06},
+    {0x63,0x13,8,0x64,0x63},
 };
 
 const Byte* glyph(char c)
@@ -42,6 +45,7 @@ const Byte* glyph(char c)
     case '/': return other[5];
     case '.': return other[6];
     case ' ': return other[0];
+    case '%': return other[8];
     default: return other[7];
     }
 }
@@ -68,15 +72,32 @@ void drawPanel(const View& view)
 {
     Display::draw([&](Display::Canvas& canvas) {
         canvas.clear(background);
+        if (view.hostParameter) {
+            text(canvas, 7, 12, 1, label, view.name, 16);
+            text(canvas, 7, 31, 1, accent, view.hostParameter->name.data());
+            text(canvas, 7, 49, 2, foreground, view.hostParameter->value.data());
+            return;
+        }
+        if (view.hostLines) {
+            constexpr auto rowHeight = Display::height / 5;
+            for (unsigned i = 0; i < view.hostLines->size(); ++i) {
+                const auto& row = (*view.hostLines)[i];
+                const int scale = row.font >= 2 ? 2 : 1;
+                const int count = std::min<int>(std::strlen(row.text.data()), (Display::width - 4) / (6 * scale));
+                const int width = count * 6 * scale;
+                const int x = row.alignment == 1 ? (Display::width - width) / 2 :
+                    row.alignment == 2 ? Display::width - width - 2 : 2;
+                canvas.fillRect(0, i * rowHeight, Display::width, rowHeight, row.background);
+                text(canvas, x, i * rowHeight + (rowHeight - 7 * scale) / 2, scale, row.foreground, row.text.data(), count);
+            }
+            return;
+        }
         char buffer[28];
         if (view.title[0]) {
             text(canvas, 7, 6, 1, accent, view.title);
             canvas.fillRect(7, 18, 146, 1, label);
             if (view.parameter) {
-                if (view.title[0] == 'P' && view.title[1] == 'a' && view.title[2] == 't') {
-                    std::snprintf(buffer, sizeof buffer, "%s %02d", view.parameter, view.slot);
-                    text(canvas, 7, 27, 1, label, buffer);
-                } else text(canvas, 7, 27, 1, label, view.parameter);
+                text(canvas, 7, 27, 1, label, view.parameter);
                 if (view.displayValue) text(canvas, 7, 46, 2, view.editing ? accent : foreground, view.displayValue);
                 else {
                     std::snprintf(buffer, sizeof buffer, "%d", view.value);
@@ -92,10 +113,7 @@ void drawPanel(const View& view)
         } else {
             std::snprintf(buffer, sizeof buffer, "%02d", view.slot);
             text(canvas, 7, 7, 1, accent, buffer);
-            if (view.hostText && view.hostText[0]) {
-                text(canvas, 7, 24, 1, label, view.name, 16);
-                text(canvas, 7, 39, 1, foreground, view.hostText, 24);
-            } else text(canvas, 7, 29, 2, foreground, view.name, 16);
+            text(canvas, 7, 29, 2, foreground, view.name, 16);
             if (view.sustain) text(canvas, 118, 7, 1, accent, "SUST");
             canvas.fillRect(7, 56, 146, 1, label);
             if (view.external) std::snprintf(buffer, sizeof buffer, "EXT   %c   OCT %+d", 'A' + view.bank, view.octave);

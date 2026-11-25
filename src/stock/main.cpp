@@ -97,6 +97,7 @@ int main()
         controller.setUsb(online);
         if (!online) screenDump.cancel();
         const auto now = Board::millis();
+        controller.advance(now, Board::ticks());
         InputEvent event{};
         while (Controls::read(event)) controller.input(event, now);
         if (keyCurve != controller.keyboardCurve()) {
@@ -106,7 +107,6 @@ int main()
         UsbMidiPacket packet{};
         for (unsigned i = 0; i < 16 && controller.canReadUsb() && UsbMidi::read(packet); ++i) controller.receive(packet);
         if (controller.bootloaderRequested()) Board::rebootToBootloader();
-        controller.advance(now);
 
         if (!screenDump.active()) {
             const auto request = controller.takeScreenRequest();

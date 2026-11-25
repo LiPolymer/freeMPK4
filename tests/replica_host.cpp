@@ -3,6 +3,7 @@
 #include "pad_velocity.h"
 #include "screen_dump.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,25 @@ void sendSysex(Controller& c, unsigned cable, const std::vector<Byte>& bytes)
     }
 }
 
+void hostCommand(Controller& c, unsigned cable, Byte command, const std::vector<Byte>& data = {})
+{
+    std::vector<Byte> bytes{0xf0, 0x47, 0, 0x5d, command,
+        static_cast<Byte>(data.size() >> 7), static_cast<Byte>(data.size() & 127)};
+    bytes.insert(bytes.end(), data.begin(), data.end());
+    bytes.push_back(0xf7);
+    sendSysex(c, cable, bytes);
+}
+
+std::vector<Byte> parseHex(std::string_view hex)
+{
+    std::vector<Byte> bytes(hex.size() / 2);
+    for (unsigned i = 0; i < bytes.size(); ++i) {
+        const char digits[] = {hex[2 * i], hex[2 * i + 1], 0};
+        bytes[i] = static_cast<Byte>(std::strtoul(digits, nullptr, 16));
+    }
+    return bytes;
+}
+
 std::vector<UsbMidiPacket> readUsb(Controller& c)
 {
     std::vector<UsbMidiPacket> packets;
@@ -51,6 +71,23 @@ std::vector<UsbMidiPacket> readUsb(Controller& c)
 void button(Controller& c, Button b, bool down, unsigned now)
 {
     c.input({down ? InputKind::buttonDown : InputKind::buttonUp, static_cast<Byte>(b), 0, 0, 0}, now);
+}
+
+void press(Controller& c, Button b, unsigned now = 0)
+{
+    button(c, b, true, now);
+    button(c, b, false, now);
+}
+
+void turn(Controller& c, InputKind kind, unsigned index, int delta)
+{
+    c.input({kind, static_cast<Byte>(index), 0, static_cast<std::int16_t>(delta), 0}, 0);
+}
+
+void keyTap(Controller& c, Byte index)
+{
+    c.input({InputKind::keyOn, index, 90, 0, 0}, 0);
+    c.input({InputKind::keyOff, index, 0, 0, 0}, 0);
 }
 
 void clear(Controller& c)
@@ -75,7 +112,10 @@ void smoke()
     c.input({InputKind::padOn, 0, 100, 0, 0}, 20);
     button(c, Button::bank, true, 21);
     c.input({InputKind::padOff, 0, 0, 0, 0}, 45);
-    const auto pad = readUsb(c);
+    auto pad = readUsb(c);
+    const auto bankPacket = std::find(pad.begin(), pad.end(), UsbMidiPacket{0x24, 0xf0, 0x47, 0});
+    assert(bankPacket != pad.end() && *(bankPacket + 2) == (UsbMidiPacket{0x27, 1, 1, 0xf7}));
+    pad.erase(bankPacket, bankPacket + 3);
     assert(pad.front() == (UsbMidiPacket{0x09, 0x99, 36, 100}));
     assert(pad[1] == (UsbMidiPacket{0x19, 0x99, 36, 100}));
     assert(pad.back() == (UsbMidiPacket{0x18, 0x89, 36, 0}));
@@ -101,6 +141,7 @@ void smoke()
 
     button(c, Button::arp, true, 71);
     button(c, Button::arp, false, 72);
+    c.advance(72);
     c.input({InputKind::keyOn, 0, 79, 0, 0}, 73);
     c.advance(75);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x90, 48, 79}}));
@@ -124,6 +165,267 @@ void smoke()
     std::puts("controller input, routing, arpeggiator, preset display and RGB integration OK");
 }
 
+void hostSmoke()
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    hostCommand(c, 1, 0x1c, {2});
+    hostCommand(c, 1, 0x2a, {1});
+    hostCommand(c, 1, 0x2b);
+    hostCommand(c, 1, 0x2d);
+    hostCommand(c, 1, 0x3a);
+    hostCommand(c, 1, 0x2e, {1});
+    hostCommand(c, 1, 0x14, {2, 1, 1, 31, 32, 5, 1, 2, 3});
+    hostCommand(c, 1, 0x10, {2, 1, 'B', 'I', 'T', 'W', 'I', 'G', 0});
+    hostCommand(c, 1, 0x10, {0, 2, 'D', 'E', 'V', 'I', 'C', 'E'});
+    hostCommand(c, 1, 0x11, {2, 5});
+    assert(c.view().hostLines);
+    const auto& lines = *c.view().hostLines;
+    assert(std::string_view(lines[1].text.data()) == "BITWIG");
+    assert(lines[1].foreground == 0xfc05 && lines[1].background == 0x0843);
+    assert(std::string_view(lines[2].text.data()) == "DEVICE" && lines[2].background);
+    std::vector<Byte> parameters(128);
+    std::memcpy(parameters.data(), "Drive", 5);
+    std::memcpy(parameters.data() + 64, "18%", 3);
+    hostCommand(c, 1, 0x1d, parameters);
+    turn(c, InputKind::knob, 0, 1);
+    assert(c.view().hostParameter && std::string_view(c.view().hostParameter->value.data()) == "18%");
+    c.advance(1600);
+    assert(!c.view().hostParameter && c.view().hostLines);
+    hostCommand(c, 1, 0x15, {2, 0});
+    assert(lines[2].text[0] == 0);
+    clear(c);
+    turn(c, InputKind::knob, 0, 1);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 24, 1}}));
+    clear(c);
+
+    c.input({InputKind::padOn, 0, 100, 0, 0}, 1601);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x19, 0x99, 36, 100}}));
+    assert(c.dinOutput() && *c.dinOutput() == (UsbMidiPacket{0x49, 0x99, 36, 100}));
+    hostCommand(c, 1, 0x2e, {0});
+    c.input({InputKind::padOff, 0, 0, 0, 0}, 1602);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x18, 0x89, 36, 0}}));
+    c.receive({0x19, 0x96, 76, 127});
+    assert(c.buttonLight(Button::play) == Leds::maxBrightness);
+    c.receive({0x29, 0x96, 76, 0});
+    assert(c.buttonLight(Button::play) == Leds::maxBrightness);
+    c.receive({0x18, 0x86, 76, 0});
+    assert(c.buttonLight(Button::play) == 0);
+    hostCommand(c, 1, 0x1c, {0});
+    assert(!c.view().hostLines);
+
+    hostCommand(c, 3, 0x2d, {3});
+    hostCommand(c, 3, 0x1c, {3});
+    assert(c.selected() == 15);
+    clear(c);
+    turn(c, InputKind::knob, 0, 1);
+    const auto knob = readUsb(c);
+    assert(knob.size() == 2 && knob[0][0] == 0x0b && knob[1][0] == 0x3b &&
+        knob[0][2] == 24 && knob[1][2] == 24);
+    button(c, Button::shift, true, 1610);
+    press(c, Button::minus, 1610);
+    turn(c, InputKind::encoder, 0, -1);
+    press(c, Button::encoder, 1610);
+    c.input({InputKind::padOn, 0, 100, 0, 0}, 1610);
+    button(c, Button::shift, false, 1611);
+    c.input({InputKind::padOff, 0, 0, 0, 0}, 1612);
+    const auto packets = readUsb(c);
+    std::vector<UsbMidiPacket> software;
+    for (const auto& packet : packets) if (packet[0] >> 4 == 3) software.push_back(packet);
+    assert((software == std::vector<UsbMidiPacket>{
+        {0x3b, 0xb0, 17, 127}, {0x3b, 0xb0, 80, 127}, {0x3b, 0xb0, 80, 0},
+        {0x3b, 0xb0, 14, 127}, {0x3b, 0xb0, 13, 127}, {0x3b, 0xb0, 13, 0},
+        {0x3b, 0xb0, 32, 127}, {0x3b, 0xb0, 17, 0}, {0x3b, 0xb0, 32, 0}}));
+    press(c, Button::play, 1613);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 76, 127}}));
+    press(c, Button::daw, 1614);
+    assert(c.selected() == 0);
+    press(c, Button::daw, 1615);
+    assert(c.selected() == 15);
+    std::puts("DAW startup, display, Pad routing, transport feedback and NKS controls OK");
+}
+
+void timingSmoke()
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 4);
+    turn(c, InputKind::knob, 5, 1);
+    turn(c, InputKind::knob, 1, 15);
+    turn(c, InputKind::knob, 2, 6);
+    button(c, Button::arp, false, 0);
+    button(c, Button::noteRepeat, true, 0);
+    keyTap(c, 4);
+    button(c, Button::noteRepeat, false, 0);
+    press(c, Button::arp);
+    press(c, Button::latch);
+    press(c, Button::noteRepeat);
+    button(c, Button::shift, true, 0);
+    for (auto pad : {4, 6}) {
+        c.input({InputKind::padOn, static_cast<Byte>(pad), 100, 0, 0}, 0);
+        c.input({InputKind::padOff, static_cast<Byte>(pad), 0, 0, 0}, 0);
+    }
+    button(c, Button::shift, false, 0);
+    c.input({InputKind::keyOn, 1, 90, 0, 0}, 0);
+    c.input({InputKind::keyOff, 1, 0, 0, 0}, 0);
+    c.input({InputKind::padOn, 0, 100, 0, 0}, 0);
+    clear(c);
+    const std::vector<UsbMidiPacket> onset{
+        {0x09, 0x90, 50, 90}, {0x09, 0x90, 53, 90}, {0x09, 0x90, 57, 90}, {0x09, 0x99, 36, 100}};
+    const std::vector<UsbMidiPacket> ending{
+        {0x08, 0x80, 50, 0}, {0x08, 0x80, 53, 0}, {0x08, 0x80, 57, 0}, {0x08, 0x89, 36, 0}};
+    c.receive({0x1f, 0xfa});
+    for (unsigned i = 0; i <= 31; ++i) {
+        c.advance((i * 260) / 50, i * 260);
+        if (i % 4 == 0) c.receive({0x1f, 0xf8});
+        const auto packets = readUsb(c);
+        if (i == 0 || i == 31) assert(packets == onset);
+        else if (i == 15) assert(packets == ending);
+        else assert(packets.empty());
+    }
+    c.receive({0x1f, 0xfc});
+    assert(readUsb(c) == ending);
+    c.receive({0x1f, 0xf8});
+    assert(readUsb(c).empty());
+    c.receive({0x13, 0xf2, 2, 0});
+    c.receive({0x1f, 0xfb});
+    c.receive({0x1f, 0xf8});
+    assert(readUsb(c) == onset);
+    c.input({InputKind::padOff, 0, 0, 0, 0}, 162);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x08, 0x89, 36, 0}}));
+    c.receive({0x1f, 0xfc});
+    auto keysOff = ending;
+    keysOff.pop_back();
+    assert(readUsb(c) == keysOff);
+    std::puts("combined Arp, Latch, Chord, Scale, Note Repeat, swing, gate, Stop and song-position resume OK");
+}
+
+void patternSmoke()
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 4);
+    keyTap(c, 20);
+    keyTap(c, 21);
+    keyTap(c, 24);
+    button(c, Button::arp, false, 0);
+    assert(std::string_view(c.view().title) == "Pattern Edit");
+    c.input({InputKind::padOn, 0, 90, 0, 0}, 0);
+    c.input({InputKind::padOff, 0, 0, 0, 0}, 0);
+    assert(c.padRgb(0) == 0xffc000);
+    press(c, Button::daw);
+    press(c, Button::arp);
+    press(c, Button::latch);
+    hostCommand(c, 0, 0x6b, {3, 9, 5, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
+    c.input({InputKind::keyOn, 0, 90, 0, 0}, 0);
+    c.input({InputKind::keyOn, 4, 91, 0, 0}, 0);
+    c.input({InputKind::keyOff, 0, 0, 0, 0}, 0);
+    c.input({InputKind::keyOff, 4, 0, 0, 0}, 0);
+    clear(c);
+    c.receive({0x1f, 0xfa});
+    struct Event { unsigned tick; UsbMidiPacket packet; };
+    const Event expected[] = {
+        {0, {0x09, 0x90, 48, 100}}, {12, {0x08, 0x80, 48, 0}},
+        {24, {0x09, 0x90, 52, 91}}, {30, {0x08, 0x80, 52, 0}},
+        {36, {0x09, 0x90, 52, 91}}, {42, {0x08, 0x80, 52, 0}},
+        {48, {0x09, 0x90, 48, 90}}, {72, {0x09, 0x90, 52, 91}},
+        {74, {0x08, 0x80, 48, 0}}, {84, {0x08, 0x80, 52, 0}},
+        {120, {0x09, 0x90, 52, 91}}, {132, {0x08, 0x80, 52, 0}},
+    };
+    unsigned at = 0;
+    for (unsigned i = 0; i <= 132; ++i) {
+        c.advance((i * 260) / 50, i * 260);
+        if (i % 4 == 0) c.receive({0x1f, 0xf8});
+        auto events = readUsb(c);
+        if (at < sizeof expected / sizeof expected[0] && i == expected[at].tick) {
+            assert(events.size() == 1 && events[0] == expected[at].packet);
+            ++at;
+        } else assert(events.empty());
+    }
+    assert(at == sizeof expected / sizeof expected[0]);
+    std::puts("pattern shortcuts, accent, ratchet, sustain overlap and skipped steps OK");
+}
+
+void repeatGrid(Byte division, Byte swing)
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 24);
+    turn(c, InputKind::knob, 1, swing - 50);
+    button(c, Button::arp, false, 0);
+    button(c, Button::noteRepeat, true, 0);
+    keyTap(c, division);
+    button(c, Button::noteRepeat, false, 0);
+    press(c, Button::noteRepeat);
+    c.input({InputKind::padOn, 0, 100, 0, 0}, 0);
+    clear(c);
+    c.receive({0x1f, 0xfa});
+    unsigned edges = 0;
+    for (unsigned i = 0; i <= 192 && edges < 5; ++i) {
+        c.advance((i * 260) / 50, i * 260);
+        if (i % 4 == 0) c.receive({0x1f, 0xf8});
+        for (const auto& packet : readUsb(c)) {
+            assert((packet[0] == (edges % 2 ? 0x08 : 0x09)) && packet[2] == 36);
+            std::printf("%u ", i);
+            ++edges;
+        }
+    }
+    std::puts("");
+    assert(edges == 5);
+}
+
+// Exercise the physical menu paths and capture the MIDI notes for each key.
+void pitchSweep(int mode, int root, bool ignore, int chordMode, int inversion)
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    const auto openPadMenu = [&](Byte pad) {
+        button(c, Button::shift, true, 0);
+        c.input({InputKind::padOn, pad, 90, 0, 0}, 0);
+        c.input({InputKind::padOff, pad, 0, 0, 0}, 0);
+        button(c, Button::shift, false, 0);
+    };
+    const auto edit = [&](int field, int delta) {
+        turn(c, InputKind::encoder, 0, field);
+        press(c, Button::encoder);
+        turn(c, InputKind::encoder, 0, delta);
+        press(c, Button::encoder);
+    };
+
+    openPadMenu(7);
+    edit(0, 1);
+    edit(1, root);
+    edit(1, mode - 1);
+    edit(1, ignore);
+    press(c, Button::daw);
+    if (chordMode >= 0) {
+        openPadMenu(5);
+        edit(0, 1);
+        edit(1, chordMode);
+        edit(3, inversion);
+        press(c, Button::daw);
+    }
+    if (inversion) button(c, Button::shift, true, 0);
+    clear(c);
+    for (unsigned key = 0; key < Controls::keyCount; ++key) {
+        c.input({InputKind::keyOn, static_cast<Byte>(key), 90, 0, 0}, 0);
+        for (const auto& packet : readUsb(c)) {
+            if (packet[0] == 0x09) std::printf("%02x", packet[2]);
+        }
+        std::puts("|");
+        c.input({InputKind::keyOff, static_cast<Byte>(key), 0, 0, 0}, 0);
+        clear(c);
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -131,6 +433,18 @@ int main(int argc, char** argv)
     assert(argc >= 2);
     const std::string_view command = argv[1];
     if (command == "smoke") smoke();
+    if (command == "host-smoke") hostSmoke();
+    if (command == "timing-smoke") timingSmoke();
+    if (command == "pattern-smoke") patternSmoke();
+    if (command == "repeat-grid") {
+        assert(argc == 4);
+        repeatGrid(std::atoi(argv[2]), std::atoi(argv[3]));
+    }
+    if (command == "pitch") {
+        assert(argc == 7);
+        pitchSweep(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]),
+            std::atoi(argv[5]), std::atoi(argv[6]));
+    }
     if (command == "presets") for (const auto& p : defaults()) printBytes(p.bytes.data(), p.bytes.size());
     if (command == "velocity") {
         std::array<Byte, 1024> values;
@@ -159,18 +473,31 @@ int main(int argc, char** argv)
         controller.begin(defaults(), std::atoi(argv[2]));
         controller.setUsb(true);
         controller.setSerial({'E','8','0','0','0','0','0','0','0','0','0','0','0','0','1',0,0});
-        const std::string_view hex = argv[4];
-        std::vector<Byte> bytes(hex.size() / 2);
-        for (unsigned i = 0; i < bytes.size(); ++i) {
-            const char digits[] = {hex[2 * i], hex[2 * i + 1], 0};
-            bytes[i] = static_cast<Byte>(std::strtoul(digits, nullptr, 16));
-        }
         auto cable = std::atoi(argv[3]);
-        sendSysex(controller, cable, bytes);
+        sendSysex(controller, cable, parseHex(argv[4]));
         for (const auto& packet : readUsb(controller)) {
             assert((packet[0] >> 4) == cable);
             for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
         }
         std::puts("");
+    }
+    if (command == "session") {
+        assert(argc >= 5 && argc % 2 == 1);
+        Controller c;
+        c.begin(defaults(), std::atoi(argv[2]));
+        c.setUsb(true);
+        for (int arg = 3; arg < argc; arg += 2) {
+            sendSysex(c, std::atoi(argv[arg]), parseHex(argv[arg + 1]));
+            const auto packets = readUsb(c);
+            for (unsigned cable = 0; cable < 4; ++cable) {
+                for (const auto& packet : packets) {
+                    if ((packet[0] >> 4) != cable) continue;
+                    for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i)
+                        std::printf("%02x", packet[i + 1]);
+                }
+                std::putchar('|');
+            }
+            std::puts("");
+        }
     }
 }

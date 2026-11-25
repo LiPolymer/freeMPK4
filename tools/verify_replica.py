@@ -75,7 +75,7 @@ def check_usb(stock, firmware, symbols, image):
     print("Compiled USB device/config/HID/11 strings and 128 RGB entries match v1.43")
 
 
-def reference_sysex(stock, pristine, image, slot, packet, cable, display=None):
+def reference_session(stock, pristine, image, slot, messages, display=None, configured=False):
     stock.mem_write(RAM, pristine)
     start = 0x3D000 + slot * 0x200
     stock.mem_write(RAM + 0xF900, image[start:start + 275])
@@ -84,26 +84,120 @@ def reference_sysex(stock, pristine, image, slot, packet, cable, display=None):
     stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
     stock.mem_write(RAM + 0x105CC, bytes([slot]))
     stock.mem_write(RAM + 0x105E0, b"\x04")
+    cable_for_slot = {0: 1, 1: 2, 15: 3}
+    stock.mem_write(RAM + 0x89C, bytes([cable_for_slot.get(slot, 0)]))
     if display is not None:
         stock.mem_write(RAM + 0x6CA0, display)
-    emitted = []
+    emitted = [bytearray() for _ in range(4)]
 
     def write_byte(machine, _address, _size, _user):
-        assert machine.reg_read(UC_ARM_REG_R0) & 255 == cable
-        emitted.append(machine.reg_read(UC_ARM_REG_R1) & 255)
+        cable = machine.reg_read(UC_ARM_REG_R0) & 255
+        emitted[cable].append(machine.reg_read(UC_ARM_REG_R1) & 255)
         machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
 
-    hook = stock.hook_add(UC_HOOK_CODE, write_byte, begin=0x0800F2B0, end=0x0800F2B0)
+    def usb_ready(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_R0, 3)
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def skip_flash(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, write_byte, begin=0x0800F2B0, end=0x0800F2B0)]
+    if configured:
+        hooks.append(stock.hook_add(UC_HOOK_CODE, usb_ready, begin=0x080112EC, end=0x080112EC))
+        hooks.append(stock.hook_add(UC_HOOK_CODE, skip_flash, begin=0x0801B67E, end=0x0801B67E))
     try:
-        for value in packet:
-            call(stock, 0x0800C8A4, cable, value, budget=3_000_000 if display else 400000)
+        replies = []
+        for cable, packet in messages:
+            for output in emitted:
+                output.clear()
+            for value in packet:
+                call(stock, 0x0800C8A4, cable, value, budget=3_000_000 if display or configured else 400000)
+            replies.append(tuple(map(bytes, emitted)))
+        return replies
     finally:
-        stock.hook_del(hook)
-    return bytes(emitted)
+        for hook in hooks:
+            stock.hook_del(hook)
+
+
+def reference_sysex(stock, pristine, image, slot, packet, cable, display=None):
+    [replies] = reference_session(stock, pristine, image, slot, [(cable, packet)], display)
+    assert all(not data for i, data in enumerate(replies) if i != cable)
+    return replies[cable]
 
 
 def vendor_message(command, *payload):
     return bytes((0xF0, 0x47, 0, 0x5D, command, len(payload) >> 7, len(payload) & 127, *payload, 0xF7))
+
+
+def check_host_sessions(stock, pristine, image, native):
+    def session(slot, messages):
+        messages = [(cable, vendor_message(*message)) for cable, *message in messages]
+        want = reference_session(stock, pristine, image, slot, messages, configured=True)
+        args = [arg for cable, packet in messages for arg in (cable, packet.hex())]
+        actual = native("session", slot, *args).splitlines()
+        assert len(actual) == len(want)
+        for message, line, expected in zip(messages, actual, want):
+            assert tuple(bytes.fromhex(part) for part in line.split("|")[:-1]) == expected, (
+                slot, message, line, [part.hex() for part in expected])
+        return len(messages)
+
+    count = session(0, [
+        (1, 0x1C, 2), (1, 0x2A, 1), (1, 0x2B), (1, 0x2D), (1, 0x3A), (1, 0x2E, 1),
+        (1, 0x2A), (1, 0x2C), (1, 0x2C, 0), (1, 0x2C), (1, 0x2E, 0), (1, 0x1C, 0),
+    ])
+    count += session(1, [
+        (2, 0x19, 1, *b"Plugin Preset".ljust(16)), (2, 0x19), (2, 0x1C, 1),
+        (2, 0x3A, 1), (2, 0x3A), (2, 0x3B, 6), (2, 0x3B), (2, 0x1C, 0),
+    ])
+    count += session(2, [
+        (3, 0x1C, 3), (3, 0x2D, 3), (3, 0x2D), (3, 0x1C, 3, *b"NKS Preset".ljust(16)),
+        (3, 0x19), (3, 0x2B, 0), (3, 0x2B), (3, 0x2D, 0), (1, 0x1C, 2),
+        (2, 0x2D, 1), (2, 0x1C, 1), (2, 0x2D, 2), (2, 0x2D), (0, 0x13, 2),
+    ])
+    print(f"{count} stateful DAW, Plugin and NKS SysEx exchanges match v1.43 on all four cables")
+
+
+def check_pitch(stock, pristine, native):
+    stock.mem_write(RAM, pristine)
+    cases = [(mode, 0, False, -1, 0) for mode in range(19)]
+    cases += [(mode, 6, True, -1, 0) for mode in range(19)]
+    cases += [(mode, root, False, chord, inversion)
+              for mode, root in ((0, 0), (1, 6), (4, 6), (5, 0), (12, 6), (18, 0))
+              for chord, inversion in ((0, 0), (2, 0), (3, 1), (4, 2), (5, 3))]
+    count = 0
+    for mode, root, ignore, chord, inversion in cases:
+        before = bytes((1, int(ignore), root, mode, int(chord >= 0), max(chord, 0), inversion))
+        stock.mem_write(RAM + 0x57C, before)
+        stock.mem_write(RAM + 0x1057A, bytes([bool(inversion)]))
+        got = native("pitch", mode, root, int(ignore), chord, inversion).splitlines()
+        assert len(got) == 25
+        for key, line in enumerate(got):
+            actual = bytes.fromhex(line.removesuffix("|"))
+            pitch = call(stock, 0x0801818C, 48 + key) & 255
+            if pitch == 0xFF:
+                expected = b""
+            elif chord < 0:
+                expected = bytes([pitch])
+            else:
+                stock.mem_write(RAM + 0x17620, bytes(8))
+                call(stock, 0x080182C4, pitch, RAM + 0x17620, RAM + 0x17627)
+                [length] = stock.mem_read(RAM + 0x17627, 1)
+                expected = bytes(dict.fromkeys(stock.mem_read(RAM + 0x17620, length)))
+            assert actual == expected, (mode, root, ignore, chord, inversion, key, actual, expected)
+            count += 1
+    print(f"{count} Scale and Chord key presses match v1.43 pitches")
+
+
+def check_repeat_grid(stock, native):
+    for division in range(8):
+        for swing in (50, 58, 75):
+            call(stock, 0x08018AC8, division, swing - 50)
+            first, second = stock.mem_read(RAM + 0x10593, 2)
+            actual = [int(value) for value in native("repeat-grid", division, swing).split()]
+            expected = [0, first // 2, first, first + second // 2, first + second]
+            assert actual == expected, (division, swing, actual, expected)
+    print("24 Note Repeat grids match the v1.43 division and swing intervals at 50% gate")
 
 
 def check_controller(stock, image, exe):
@@ -111,6 +205,9 @@ def check_controller(stock, image, exe):
         return subprocess.check_output([str(exe), *map(str, args)], text=True).strip()
 
     print(native("smoke"))
+    print(native("host-smoke"))
+    print(native("timing-smoke"))
+    print(native("pattern-smoke"))
     presets = [bytes.fromhex(p) for p in native("presets").splitlines()]
     for slot, actual in enumerate(presets):
         start = 0x3D000 + slot * 0x200
@@ -142,6 +239,9 @@ def check_controller(stock, image, exe):
         got = bytes.fromhex(native("dump", command))
         assert len(want) == 38448 and got == want, f"screen dump command {command:#x}"
     print(f"{len(messages) + 5} wire-level SysEx comparisons match v1.43")
+    check_host_sessions(stock, pristine, image, native)
+    check_pitch(stock, pristine, native)
+    check_repeat_grid(stock, native)
 
 
 def main():
