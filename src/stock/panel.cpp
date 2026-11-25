@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace mpk4::stock {
@@ -195,6 +196,7 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
     using Kind = LocalParameter::Kind;
     const auto& parameter = *view.localParameter;
     const bool knob = parameter.kind == Kind::knobAbsolute || parameter.kind == Kind::knobRelative;
+    const bool pitch = parameter.kind == Kind::pitch;
     char control[16], value[8];
     const char* name = control;
     int count = 0;
@@ -207,10 +209,10 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
             name = control;
             count = std::snprintf(control, sizeof control, "Knob %u", 1u + parameter.index);
         }
-    } else {
-        count = std::snprintf(control, sizeof control, "Pad %c%u", 'A' + parameter.index / 8,
-                              1u + parameter.index % 8);
-    }
+    } else if (pitch || parameter.kind == Kind::modulation) {
+        name = pitch ? "PITCH" : "Modulation";
+        count = std::strlen(name);
+    } else count = std::snprintf(control, sizeof control, "PAD-%u", 1u + parameter.index);
     drawPresetBand(canvas, 0, view);
     leftAlignedRow(canvas, rowHeight, label, name, count);
     constexpr int valueY = 2 * rowHeight + 5;
@@ -219,21 +221,18 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
     } else if (parameter.kind == Kind::padProgram) {
         text(canvas, 7, valueY, 2, foreground, "---");
     } else {
-        std::snprintf(value, sizeof value, "%03u", unsigned(parameter.value));
+        std::snprintf(value, sizeof value, "%0*u", pitch ? 5 : 3, unsigned(parameter.value));
         text(canvas, 7, valueY, 2, foreground, value);
         constexpr int barX = 81, barWidth = Display::width - 7 - barX;
         canvas.fillRect(barX, valueY + 3, barWidth, 8, titleBand);
-        canvas.fillRect(barX, valueY + 3, barWidth * parameter.value / 127, 8, accent);
+        if (pitch) {
+            constexpr int center = barX + barWidth / 2;
+            const int bend = static_cast<int>(parameter.value) - 8192;
+            const int length = bend * (barWidth / 2) / (bend < 0 ? 8192 : 8191);
+            canvas.fillRect(center + std::min(0, length), valueY + 3, std::abs(length), 8, accent);
+            canvas.fillRect(center, valueY + 3, 1, 8, label);
+        } else canvas.fillRect(barX, valueY + 3, barWidth * parameter.value / 127, 8, accent);
     }
-}
-
-void drawPluginParameter(Display::Canvas& canvas, const View& view)
-{
-    const auto& parameter = *view.hostParameter;
-    canvas.fillRect(0, 0, Display::width, rowHeight, titleBand);
-    leftAlignedRow(canvas, 0, foreground, view.name, nameLength(view.name));
-    leftAlignedRow(canvas, rowHeight, label, parameter.name.data(), std::strlen(parameter.name.data()));
-    leftAlignedRow(canvas, 2 * rowHeight, foreground, parameter.value.data(), std::strlen(parameter.value.data()));
 }
 
 void drawMenuRows(Display::Canvas& canvas, const View& view)
@@ -319,12 +318,7 @@ void drawPanel(const View& view)
 {
     Display::draw([&](Display::Canvas& canvas) {
         const bool daw = view.slot == 1;
-        const bool dawOverlay = daw && view.hostParameter;
-        canvas.clear(view.hostLines && (!view.hostParameter || dawOverlay) ? 0 : background);
-        if (view.hostParameter && !dawOverlay) {
-            drawPluginParameter(canvas, view);
-            return;
-        }
+        canvas.clear(view.hostLines ? 0 : background);
         if (view.hostLines) {
             std::array<Byte, 5> order{};
             unsigned countRows = 0;
@@ -361,7 +355,7 @@ void drawPanel(const View& view)
         } else {
             drawHome(canvas, view);
         }
-        if (dawOverlay) {
+        if (view.hostParameter) {
             // DAW's parameter layer replaces rows 1 and 2 of the large host display.
             constexpr int rowHeight = 24, scale = 2;
             canvas.fillRect(0, rowHeight, Display::width, 2 * rowHeight, 0);

@@ -507,10 +507,11 @@ void Controller::padDown(unsigned index, Byte velocity)
     pad.held = true;
     if (pad.playing && pad.toggled) {
         padGate(pad, false);
-        showPadParameter(index, pad, 0);
+        if (pad.mode == 2) showPadParameter(pad, 0);
         return;
     }
-    pad.config = current_.pad(bank_ * 8 + index);
+    pad.index = bank_ * 8 + index;
+    pad.config = current_.pad(pad.index);
     pad.channel = channel(current_.bytes[0x11]);
     pad.velocity = full_ ? 127 : velocity;
     pad.mode = current_.bytes[0x111] == 1 ? 0 : padMode_;
@@ -518,18 +519,23 @@ void Controller::padDown(unsigned index, Byte velocity)
     pad.toggled = current_.bytes[0x17] != 0 && pad.mode != 1;
     if (!repeat_ || pad.mode != 0) {
         padGate(pad, true);
-        showPadParameter(index, pad, pad.velocity);
+        showPadParameter(pad, pad.velocity);
     }
 }
 
-void Controller::showPadParameter(unsigned index, const PadState& pad, Byte value)
+void Controller::showLocalParameter(const LocalParameter& parameter)
 {
     if (screen_ != Screen::home || screenOwner_) return;
+    localParameter_ = parameter;
+    localParameterExpires_ = now_ + 3000;
+}
+
+void Controller::showPadParameter(const PadState& pad, Byte value)
+{
     using Kind = LocalParameter::Kind;
     constexpr Kind modes[] = {Kind::padNote, Kind::padProgram, Kind::padCc};
     const auto number = pad.mode == 0 ? pad.config.note : pad.mode == 1 ? pad.config.program : pad.config.cc;
-    localParameter_ = {modes[pad.mode], static_cast<Byte>(bank_ * 8 + index), static_cast<Byte>(number), value};
-    localParameterExpires_ = now_ + 3000;
+    showLocalParameter({modes[pad.mode], pad.index, static_cast<Byte>(number), value});
 }
 
 void Controller::padUp(unsigned index)
@@ -541,7 +547,8 @@ void Controller::padUp(unsigned index)
         return;
     }
     pad.held = false;
-    if (pad.playing && !pad.toggled && pad.mode != 1) showPadParameter(index, pad, 0);
+    if (pad.playing && pad.mode == 0 && pad.pressure && current_.bytes[0x15] == 2)
+        showPadParameter(pad, 0);
     if (!pad.toggled || repeat_) padGate(pad, false);
 }
 
@@ -549,6 +556,7 @@ void Controller::padPressure(unsigned index, Byte pressure)
 {
     auto& pad = pads_[index];
     if (!pad.playing || pad.mode != 0 || repeat_ || !current_.bytes[0x15]) return;
+    if (pressure != pad.pressure) showPadParameter(pad, pressure);
     pad.pressure = pressure;
     if (current_.bytes[0x15] == 1) sendRoutes(pad.routes, 0xd0 | pad.channel, pressure, 0);
     else if (current_.bytes[0x15] == 2) sendRoutes(pad.routes, 0xa0 | pad.channel, pad.config.note, pressure);
@@ -611,23 +619,25 @@ void Controller::knob(unsigned index, int delta)
     if (config.mode > 1) return;
     auto& value = knobValues_[index];
     const auto next = static_cast<Byte>(std::clamp(value + delta, config.low, std::max(config.low, config.high)));
-    if (config.mode == 0 && next == value) return;
-    value = next;
     const int relative = delta < 0 ? 128 + std::max(-63, delta) : std::min(63, delta);
-    const auto data = config.mode == 1 ? relative : value;
-    const auto route = current_.bytes[0x10f];
-    if (globals_.din) send(dinPort, 0xb0, config.cc, data);
-    if (route == 0 || route == 2 || route == 3) send(mainPort, 0xb0, config.cc, data);
-    if (route >= 1 && route <= 3) send(route, 0xb0, config.cc, data);
-    lastKnob_ = index;
-    parameterExpires_ = now_ + (selected_ == 0 ? 3000 : 1500);
-    if (screen_ == Screen::home && !screenOwner_) {
-        using Kind = LocalParameter::Kind;
-        const auto kind = config.mode == 1 ? Kind::knobRelative : Kind::knobAbsolute;
-        const auto* name = reinterpret_cast<const char*>(current_.bytes.data() + Program::knobOffset(index) + 4);
-        localParameter_ = {kind, static_cast<Byte>(index), static_cast<Byte>(config.cc), static_cast<Byte>(data), name};
-        localParameterExpires_ = now_ + 3000;
+    const auto data = static_cast<Byte>(config.mode == 1 ? relative : next);
+    if (config.mode == 1 || next != value) {
+        value = next;
+        const auto route = current_.bytes[0x10f];
+        if (globals_.din) send(dinPort, 0xb0, config.cc, data);
+        if (route == 0 || route == 2 || route == 3) send(mainPort, 0xb0, config.cc, data);
+        if (route >= 1 && route <= 3) send(route, 0xb0, config.cc, data);
     }
+    const int profile = hostProfile();
+    if (screen_ == Screen::home && selected_ == 0 && screenOwner_ == profile + 1 &&
+        hostParameters_[profile][index].name[0]) {
+        lastKnob_ = index;
+        parameterExpires_ = now_ + 3000;
+    }
+    using Kind = LocalParameter::Kind;
+    const auto kind = config.mode == 1 ? Kind::knobRelative : Kind::knobAbsolute;
+    const auto* name = reinterpret_cast<const char*>(current_.bytes.data() + Program::knobOffset(index) + 4);
+    showLocalParameter({kind, static_cast<Byte>(index), static_cast<Byte>(config.cc), data, name});
 }
 
 void Controller::setKnobMode(Byte mode)
@@ -836,12 +846,20 @@ void Controller::input(const InputEvent& event, std::uint32_t now)
             if (delta) send(port < 3 ? port + 1 : mainPort, 0xb0, 14, delta > 0 ? delta : 128 + delta);
         } else adjust(event.delta);
         break;
-    case InputKind::wheel:
-        if (index == 0) {
-            const unsigned bend = std::clamp(event.delta + 8192, 0, 16383);
-            performance(0xe0 | ch, bend & 127, bend >> 7);
-        } else performance(0xb0 | ch, 1, event.delta);
+    case InputKind::wheel: {
+        if (index >= wheelValues_.size()) break;
+        const bool pitch = index == static_cast<Byte>(Wheel::pitch);
+        const auto value = static_cast<std::uint16_t>(
+            pitch ? std::clamp(event.delta + 8192, 0, 16383) : std::clamp<int>(event.delta, 0, 127));
+        if (pitch) performance(0xe0 | ch, value & 127, value >> 7);
+        else performance(0xb0 | ch, 1, value);
+        if (wheelValues_[index] != value) {
+            wheelValues_[index] = value;
+            using Kind = LocalParameter::Kind;
+            showLocalParameter({pitch ? Kind::pitch : Kind::modulation, index, 0, value});
+        }
         break;
+    }
     case InputKind::pedal: {
         if (!pedalKnown_) { initPedal(event.value); break; }
         pedalHigh_ = event.value;
@@ -860,6 +878,7 @@ void Controller::show(Screen screen)
     field_ = 0;
     editing_ = false;
     localParameterExpires_ = now_;
+    parameterExpires_ = now_;
     if (screen == Screen::home || screen == Screen::load || screen == Screen::save)
         presetTitleAt_ = now_;
     if (screen == Screen::saveDone || screen == Screen::saveProtected || screen == Screen::editProtected)
@@ -1080,6 +1099,7 @@ void Controller::hideHostDisplay(unsigned profile)
 {
     for (auto& line : hostLines_[profile]) line.visible = false;
     hostParameters_[profile].fill({});
+    if (profile == static_cast<unsigned>(hostProfile())) parameterExpires_ = now_;
 }
 
 View Controller::view() const
@@ -1115,8 +1135,8 @@ View Controller::view() const
                 if (label.visible) hostText = label.text.data();
             }
             const auto& parameter = hostParameters_[profile][lastKnob_];
-            if (static_cast<std::int32_t>(parameterExpires_ - now_) > 0 &&
-                (parameter.name[0] || parameter.value[0])) hostParameter = &parameter;
+            if (selected_ == 0 && parameter.name[0] && static_cast<std::int32_t>(parameterExpires_ - now_) > 0)
+                hostParameter = &parameter;
             // The local DAW home uses the loaded program name until host content is drawn.
             if ((selected_ != 0 || hostLines) &&
                 hostNameVisible_[profile] && hostNames_[profile][0]) name = hostNames_[profile].data();
@@ -1571,15 +1591,18 @@ void Controller::clockPulse()
             repeatInterval_ = ticksPerStep(repeatDiv_, arpSwing_, !repeatEven_);
             repeatEven_ = !repeatEven_;
         }
+        const PadState* first = nullptr;
         for (auto& pad : pads_) {
             if (!pad.held || pad.mode != 0) continue;
             if (repeatPulse_ == 0) {
                 padGate(pad, false);
                 pad.routes = padRoutes();
                 padGate(pad, true);
+                if (!first) first = &pad;
             }
             else if (repeatPulse_ >= std::max(1u, repeatInterval_ / 2)) padGate(pad, false);
         }
+        if (first) showPadParameter(*first, first->velocity);
         repeatPulse_ = (repeatPulse_ + 1) % repeatInterval_;
     }
     if (metronome_ && !extClock_) {

@@ -412,6 +412,44 @@ def check_stock_local_overlay(stock, pristine, image):
     print("Stock local Pad and knob overlays wait three seconds and yield to an owned host display")
 
 
+def check_stock_wheel_overlay(stock, pristine, image):
+    rows = []
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def draw(machine, _address, _size, _user):
+        y = machine.reg_read(UC_ARM_REG_R2)
+        pointer = machine.reg_read(UC_ARM_REG_R3)
+        rows.append((y, bytes(machine.mem_read(pointer, 20)).split(b"\0")[0]))
+        skip(machine, _address, _size, _user)
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=address, end=address)
+             for address in (0x0801D400, 0x0801D0AE, 0x0801D06E, 0x080149B4, 0x08014AE8)]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, draw, begin=0x0801D27C, end=0x0801D27C))
+    try:
+        for pitch, value, digits in ((1, 0, b"00000"), (1, 8192, b"08192"), (1, 16383, b"16383"),
+                                     (0, 0, b"000"), (0, 63, b"063"), (0, 127, b"127")):
+            for owner in (0, 1):
+                reference_session(stock, pristine, image, 2, [])
+                stock.mem_write(RAM + 0x105B2, b"\x01")
+                stock.mem_write(RAM + 0x105E0, b"\x01")
+                stock.mem_write(RAM + 0x105AA, bytes((owner,)))
+                stock.reg_write(UC_ARM_REG_R3, value)
+                call(stock, 0x08011E2A, pitch, 0, 1 - pitch)
+                assert stock.mem_read(RAM + 0x105E3, 1)[0] == (0 if owner else 7)
+                if not owner:
+                    rows.clear()
+                    call(stock, 0x08011786)
+                    assert rows[-2:] == [(24, b"PITCH" if pitch else b"Modulation"), (48, digits)], rows
+                    assert struct.unpack("<Q", stock.mem_read(RAM + 0x340, 8))[0] == 150_000
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_write(RAM, pristine)
+    print("Stock Pitch and Modulation overlay formats, three-second timer and ownership gate checked")
+
+
 def check_host_row_geometry(stock, pristine, image):
     fills = []
 
@@ -537,7 +575,7 @@ def check_controller(stock, image, exe):
     print(native("daw-screen-handoff"))
     print(native("daw-return-title"))
     print(native("daw-knob-overlay"))
-    print(native("plugin-knob-overlay"))
+    print(native("claimed-control-overlays"))
     print(native("global-effects"))
     print(native("panel-smoke"))
     print(native("host-row-clear"))
@@ -589,6 +627,7 @@ def check_controller(stock, image, exe):
     check_screen_heartbeat(stock, pristine, image, native)
     check_stock_daw_overlay(stock, pristine, image)
     check_stock_local_overlay(stock, pristine, image)
+    check_stock_wheel_overlay(stock, pristine, image)
     check_host_row_geometry(stock, pristine, image)
     check_pitch(stock, pristine, native)
     check_repeat_grid(stock, native)

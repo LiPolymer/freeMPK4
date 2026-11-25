@@ -170,6 +170,10 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
             if (selected_ != programForProfile[profile - 1]) load(programForProfile[profile - 1], true);
         }
         if (profile == hostProfile() + 1) {
+            if (screenOwner_ != profile) {
+                localParameterExpires_ = now_;
+                parameterExpires_ = now_;
+            }
             screenClaim_ = screenOwner_ = profile;
             // Stock's 0x19 updates the buffered rows' revisions. A bare 0x1C
             // enables the display without replaying rows hidden on release.

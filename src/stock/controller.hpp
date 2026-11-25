@@ -46,9 +46,10 @@ struct HostParameter {
 };
 
 struct LocalParameter {
-    enum class Kind : Byte { knobAbsolute, knobRelative, padNote, padProgram, padCc };
+    enum class Kind : Byte { knobAbsolute, knobRelative, padNote, padProgram, padCc, pitch, modulation };
     Kind kind = Kind::knobAbsolute;
-    Byte index = 0, number = 0, value = 0;
+    Byte index = 0, number = 0;
+    std::uint16_t value = 0;
     const char* knobName = nullptr;
 };
 
@@ -165,6 +166,7 @@ private:
     struct PadState {
         Pad config{};
         Byte channel = 0, velocity = 0, mode = 0, pressure = 0, routes = 0, shiftRoutes = 0;
+        Byte index = 0;
         bool held = false, playing = false, toggled = false;
     };
 
@@ -220,7 +222,8 @@ private:
     void shiftPad(unsigned index);
     void padDown(unsigned index, Byte velocity);
     void padUp(unsigned index);
-    void showPadParameter(unsigned index, const PadState& pad, Byte value);
+    void showLocalParameter(const LocalParameter& parameter);
+    void showPadParameter(const PadState& pad, Byte value);
     void padPressure(unsigned index, Byte pressure);
     void padGate(PadState& pad, bool on);
     void keyDown(unsigned index, Byte velocity);
@@ -282,6 +285,7 @@ private:
     std::uint32_t parameterExpires_ = 0;
     std::uint32_t localParameterExpires_ = 0, screenExpires_ = 0;
     LocalParameter localParameter_{};
+    std::array<std::uint16_t, 2> wheelValues_{{8192, 0}};
     std::uint32_t octaveFlashStarted_ = 0, tapFlashStarted_ = 0;
     std::uint32_t arpFlashStarted_ = 0, repeatFlashStarted_ = 0;
     std::uint32_t screenActivity_ = 0, screenPing_ = 0;

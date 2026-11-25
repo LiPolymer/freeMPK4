@@ -681,68 +681,56 @@ void dawKnobOverlay()
     std::puts("DAW knob overlay keeps the host header and centers live parameter text in two rows");
 }
 
-void pluginKnobOverlay()
+void claimedControlOverlays()
 {
-    constexpr int width = Display::width;
-    const auto word = [](Rgb565 rgb) { return static_cast<std::uint16_t>((rgb << 8) | (rgb >> 8)); };
-    const auto background = word(rgb565(7, 17, 25));
-    const auto title = word(rgb565(23, 68, 78));
-    const auto label = word(rgb565(133, 179, 196));
-    const auto foreground = word(rgb565(240, 250, 247));
-    for (unsigned cable : {2u, 3u}) {
+    for (unsigned cable : {1u, 2u, 3u}) {
         Controller c;
-        c.begin(defaults(), cable == 2 ? 1 : 15);
+        c.begin(defaults(), cable == 1 ? 0 : cable == 2 ? 1 : 15);
         c.setUsb(true);
-        std::vector<Byte> claim{static_cast<Byte>(cable == 2 ? 1 : 3)};
-        const std::string_view hostName = "ABCDEFGHIJKLMNOP";
-        claim.insert(claim.end(), hostName.begin(), hostName.end());
-        hostCommand(c, cable, 0x1c, claim);
-        hostCommand(c, cable, 0x14, {2, 0, 1, 31, 63, 31, 0, 50, 18});
+        hostCommand(c, cable, 0x1c, {static_cast<Byte>(cable == 1 ? 2 : cable == 2 ? 1 : 3)});
         hostCommand(c, cable, 0x10, {2, 0, 'H', 'O', 'S', 'T'});
         drawPanel(c.view());
-        const auto hostFrame = frame;
+        const auto host = frame;
+        c.input({InputKind::wheel, 0, 0, 4096, 0}, 20);
+        c.input({InputKind::wheel, 1, 0, 70, 0}, 21);
+        c.input({InputKind::padOn, 0, 94, 0, 0}, 22);
+        assert(!c.view().localParameter);
+        drawPanel(c.view());
+        assert(frame == host);
 
-        std::vector<Byte> parameters(128, ' ');
-        std::memcpy(parameters.data(), "Low Gain", 8);
-        std::memcpy(parameters.data() + 64, "-28.3 dB", 8);
+        std::vector<Byte> parameters(128, 0);
+        std::memcpy(parameters.data() + 64, "42%", 3);
         hostCommand(c, cable, 0x1d, parameters);
-        turn(c, InputKind::knob, 0, 1, 100);
-        assert(c.view().hostParameter);
-        drawPanel(c.view());
-        const auto overlay = frame;
-        const auto hasColour = [&](int top, int bottom, auto colour) {
-            return std::find(frame.begin() + width * top, frame.begin() + width * bottom, colour)
-                   != frame.begin() + width * bottom;
-        };
-        assert(frame[0] == title && frame[width * 23] == title);
-        assert(frame[width * 24] == background && frame[width * 72] == background);
-        assert(hasColour(0, 24, foreground) && hasColour(24, 48, label) && hasColour(48, 72, foreground));
-
-        // The entire 16-byte title fits. Replacing the last glyph touches only the top row.
-        claim.back() = 'X';
-        hostCommand(c, cable, 0x1c, claim);
-        drawPanel(c.view());
-        assert(frame != overlay);
-        assert(std::equal(frame.begin() + width * 24, frame.end(), overlay.begin() + width * 24));
-        const auto longerValue = frame;
-
-        std::fill_n(parameters.begin() + 64, 8, static_cast<Byte>(' '));
-        std::memcpy(parameters.data() + 64, "1%", 2);
+        turn(c, InputKind::knob, 0, 1, 30);
+        assert(!c.view().hostParameter);
+        // Parameter text arriving late is cached until a qualifying turn.
+        std::memcpy(parameters.data(), "Cutoff", 6);
         hostCommand(c, cable, 0x1d, parameters);
+        assert(!c.view().hostParameter);
+        turn(c, InputKind::knob, 0, 1, 40);
+        if (cable == 1) {
+            const auto* overlay = c.view().hostParameter;
+            assert(overlay && std::string_view(overlay->name.data()) == "Cutoff");
+            turn(c, InputKind::knob, 1, 1, 60);
+            assert(c.view().hostParameter == overlay);
+        } else {
+            assert(!c.view().hostParameter && !c.view().localParameter);
+            drawPanel(c.view());
+            assert(frame == host);
+        }
+        c.advance(3040);
         drawPanel(c.view());
-        assert(frame != longerValue);
-        assert(std::equal(frame.begin(), frame.begin() + width * 48, longerValue.begin()));
-        for (int y = 48; y < Display::height; ++y)
-            assert(std::all_of(frame.begin() + y * width + 32, frame.begin() + (y + 1) * width,
-                               [&](auto pixel) { return pixel == background; }));
-
-        c.advance(1599);
-        assert(c.view().hostParameter);
-        c.advance(1600);
-        drawPanel(c.view());
-        assert(!c.view().hostParameter && frame == hostFrame);
+        assert(!c.view().hostParameter && frame == host);
     }
-    std::puts("SIC/NKS overlay title, parameter and value rows use the local style and restore the host frame");
+    Controller handoff;
+    handoff.begin(defaults(), 1);
+    handoff.setUsb(true);
+    handoff.input({InputKind::wheel, 0, 0, 1024, 0}, 20);
+    assert(handoff.view().localParameter);
+    hostCommand(handoff, 2, 0x1c, {1});
+    hostCommand(handoff, 2, 0x1c, {0});
+    assert(!handoff.view().localParameter);
+    std::puts("Claimed host display suppresses local controls and only a named DAW knob opens its own overlay");
 }
 
 void panelSmoke()
@@ -786,24 +774,27 @@ void panelSmoke()
         assert(frame == start);
 
         constexpr unsigned time = 1600;
-        std::vector<Byte> parameters(128, ' ');
-        std::memcpy(parameters.data(), "Freq (A)", 8);
-        parameters[64] = '>';
-        parameters[65] = 0x7f;
-        parameters[66] = '?';
-        hostCommand(c, cable, 0x1d, parameters);
-        turn(c, InputKind::knob, 0, 1, time);
-        assert(c.view().hostParameter);
-        drawPanel(c.view());
-        const auto parameter = frame;
-        parameters[65] = ' ';
-        hostCommand(c, cable, 0x1d, parameters);
-        drawPanel(c.view());
-        assert(frame == parameter);
-        parameters[65] = '?';
-        hostCommand(c, cable, 0x1d, parameters);
-        drawPanel(c.view());
-        assert(frame != parameter);
+        if (cable == 1) {
+            std::vector<Byte> parameters(128, ' ');
+            std::memcpy(parameters.data(), "Freq (A)", 8);
+            parameters[64] = '>';
+            parameters[65] = 0x7f;
+            parameters[66] = '?';
+            hostCommand(c, cable, 0x1d, parameters);
+            turn(c, InputKind::knob, 0, 1, time);
+            assert(c.view().hostParameter);
+            drawPanel(c.view());
+            const auto parameter = frame;
+            parameters[65] = ' ';
+            hostCommand(c, cable, 0x1d, parameters);
+            drawPanel(c.view());
+            assert(frame == parameter);
+            parameters[65] = '?';
+            hostCommand(c, cable, 0x1d, parameters);
+            drawPanel(c.view());
+            assert(frame != parameter);
+
+        }
 
         // The local clock menu remains usable while the host owns the home display.
         button(c, Button::shift, true, time);
@@ -891,7 +882,7 @@ void hostRowClear()
         std::memcpy(parameters.data() + 64, "50%", 3);
         hostCommand(c, cable, 0x1d, parameters);
         turn(c, InputKind::knob, 0, 1, 10);
-        assert(c.view().hostParameter);
+        assert(!c.view().hostParameter && !c.view().localParameter);
         hostCommand(c, cable, 0x15, {2, 0});
         assert(!c.view().hostParameter);
 
@@ -1367,9 +1358,93 @@ void localLayout()
     std::puts("Local framebuffer preset marquee, selector order, menu focus and BPM rows OK");
 }
 
+void localControlOverlays()
+{
+    using Kind = LocalParameter::Kind;
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    c.input({InputKind::wheel, 0, 0, 0, 0}, 1);
+    c.input({InputKind::wheel, 1, 0, 0, 0}, 1);
+    assert(!c.view().localParameter);
+    const auto check = [](const Controller& panel, Kind kind, unsigned value) {
+        const auto* overlay = panel.view().localParameter;
+        assert(overlay && overlay->kind == kind && overlay->value == value);
+    };
+    const auto wheel = [&](Byte index, std::int16_t delta, unsigned now) {
+        c.input({InputKind::wheel, index, 0, delta, 0}, now);
+        drawPanel(c.view());
+    };
+    constexpr int bar = 56 * Display::width + 81;
+    wheel(0, -8192, 100);
+    check(c, Kind::pitch, 0);
+    const auto low = frame;
+    wheel(0, 8191, 110);
+    check(c, Kind::pitch, 16383);
+    const auto high = frame;
+    wheel(0, 0, 120);
+    check(c, Kind::pitch, 8192);
+    assert(frame[bar] == high[bar] && frame[bar + 71] == low[bar + 71]);
+    assert(low[bar] == high[bar + 71] && low[bar] != frame[bar]);
+    wheel(0, 0, 130);
+    c.advance(3120);
+    assert(!c.view().localParameter);
+    wheel(1, 64, 3200);
+    check(c, Kind::modulation, 64);
+    assert(frame[bar] != frame[bar + 71]);
+    c.advance(6200);
+    assert(!c.view().localParameter);
+
+    hostCommand(c, 0, 0x12, {0, 127});
+    clear(c);
+    turn(c, InputKind::knob, 0, 1, 6300);
+    check(c, Kind::knobAbsolute, 127);
+    assert(!c.usbOutput() && !c.dinOutput());
+
+    for (Byte pressureMode : {0, 1, 2}) {
+        auto presets = defaults();
+        presets[2].bytes[0x15] = pressureMode;
+        Controller pad;
+        pad.begin(presets, 2);
+        pad.input({InputKind::padOn, 0, 90, 0, 0}, 100);
+        check(pad, Kind::padNote, 90);
+        pad.input({InputKind::padPressure, 0, 110, 0, 0}, 360);
+        check(pad, Kind::padNote, pressureMode ? 110 : 90);
+        pad.input({InputKind::padOff, 0, 0, 0, 0}, 400);
+        check(pad, Kind::padNote, pressureMode == 2 ? 0 : pressureMode ? 110 : 90);
+        pad.advance(pressureMode == 2 ? 3400 : pressureMode ? 3360 : 3100);
+        assert(!pad.view().localParameter);
+    }
+    for (Byte padMode : {1, 2}) {
+        auto presets = defaults();
+        presets[2].bytes[0x16] = padMode;
+        Controller pad;
+        pad.begin(presets, 2);
+        pad.input({InputKind::padOn, 0, 90, 0, 0}, 100);
+        pad.input({InputKind::padOff, 0, 0, 0, 0}, 200);
+        check(pad, padMode == 1 ? Kind::padProgram : Kind::padCc, 90);
+        pad.advance(3100);
+        assert(!pad.view().localParameter);
+    }
+
+    Controller repeat;
+    repeat.begin(defaults(), 2);
+    repeat.setUsb(true);
+    repeat.advance(0);
+    press(repeat, Button::noteRepeat, 1);
+    repeat.input({InputKind::padOn, 0, 90, 0, 0}, 2);
+    repeat.input({InputKind::padOn, 1, 94, 0, 0}, 3);
+    assert(!repeat.view().localParameter);
+    for (unsigned now = 3; now <= 600; ++now) repeat.advance(now);
+    check(repeat, Kind::padNote, 90);
+    assert(repeat.view().localParameter->index == 0);
+    std::puts("Local wheel limits, Pad pressure and repeat, and saturated Knob overlays follow v1.43");
+}
+
 void localUi()
 {
     localLayout();
+    localControlOverlays();
     Controller c;
     c.begin(defaults(), 2);
     c.setUsb(true);
@@ -1392,10 +1467,9 @@ void localUi()
     drawPanel(c.view());
     const auto padHeld = frame;
     c.input({InputKind::padOff, 1, 0, 0, 0}, 3210);
-    assert(c.view().localParameter && c.view().localParameter->value == 0);
+    assert(c.view().localParameter && c.view().localParameter->value == 90);
     drawPanel(c.view());
-    constexpr int bar = 56 * Display::width + 81;
-    assert(frame[bar] != padHeld[bar] && frame[bar] == padHeld[bar + 71]);
+    assert(frame == padHeld);
 
     button(c, Button::shift, true, 3300);
     press(c, Button::octaveDown, 3300);
@@ -1969,7 +2043,7 @@ int main(int argc, char** argv)
     if (command == "daw-screen-handoff") dawScreenHandoff();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "daw-knob-overlay") dawKnobOverlay();
-    if (command == "plugin-knob-overlay") pluginKnobOverlay();
+    if (command == "claimed-control-overlays") claimedControlOverlays();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();
     if (command == "host-mixed-rows") hostMixedRows();
