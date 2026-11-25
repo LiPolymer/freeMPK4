@@ -327,6 +327,7 @@ void hostKnobHandoff()
             hostCommand(c, 1, 0x1c, {0});
             assert(c.view().hostText && std::string_view(c.view().hostText) == "OK");
             assert(c.selected() == (cable == 2 ? 1 : 15));
+            press(c, Button::daw, 20);
             hostCommand(c, 1, 0x1c, {2});
             assert(c.selected() == 0 && !c.view().hostText);
             clear(c);
@@ -342,17 +343,18 @@ void hostKnobHandoff()
     assert(c.selected() == 15);
     clear(c);
     hostCommand(c, 3, 0x1c, {0});
-    assert(c.selected() == 1);
+    assert(c.selected() == 15 && !c.view().hostLines);
     press(c, Button::daw, 20);
     assert(c.selected() == 0);
     press(c, Button::daw, 20);
     assert(c.selected() == 1);
     hostCommand(c, 3, 0x1c, {3});
+    assert(c.selected() == 1);
+    hostCommand(c, 3, 0x2d, {3});
     assert(c.selected() == 15);
     hostCommand(c, 3, 0x19, {1});
-    assert(c.selected() == 15);
     hostCommand(c, 2, 0x1c, {1});
-    assert(c.selected() == 1);
+    assert(c.selected() == 15);
 
     auto presets = defaults();
     presets[2].bytes[Program::knobOffset(1) + 3] = 1;
@@ -363,6 +365,75 @@ void hostKnobHandoff()
     turn(c, InputKind::knob, 1, -1);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 63}, {0x0b, 0xb0, 25, 127}}));
     std::puts("Host claims, explicit selection, panel toggles, release, all eight CCs and cross-port writes OK");
+}
+
+void concurrentHosts()
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    hostCommand(c, 1, 0x19, {2});
+    hostCommand(c, 2, 0x19, {1});
+    hostCommand(c, 3, 0x19, {3});
+    press(c, Button::daw, 10);
+    assert(c.selected() == 1); // SIC is the stock default when there is no Plugin preference.
+
+    hostCommand(c, 2, 0x1c, {1});
+    hostCommand(c, 2, 0x10, {0, 0, 'S'});
+    hostCommand(c, 1, 0x1c, {2});
+    hostCommand(c, 3, 0x1c, {3});
+    hostCommand(c, 1, 0x1c, {0});
+    assert(c.selected() == 1 && c.view().hostText && c.view().hostText[0] == 'S');
+
+    // DAW still sends a relative-mode write and NKS still reports a knob value.
+    hostCommand(c, 2, 0x12, {0, 63});
+    hostCommand(c, 1, 0x2c, {1});
+    hostCommand(c, 3, 0x12, {0, 110});
+    clear(c);
+    turn(c, InputKind::knob, 0, -1, 11);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 62}, {0x2b, 0xb0, 24, 62}}));
+
+    // Main keeps editor access, and an explicitly selected NKS remains preferred.
+    hostCommand(c, 0, 0x2c, {1});
+    turn(c, InputKind::knob, 0, -1, 12);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 127}, {0x2b, 0xb0, 24, 127}}));
+    hostCommand(c, 0, 0x62, {16});
+    hostCommand(c, 3, 0x1c, {3});
+    press(c, Button::daw, 20);
+    assert(c.selected() == 0);
+    hostCommand(c, 2, 0x2c, {0});
+    clear(c);
+    turn(c, InputKind::knob, 0, -1, 21);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 24, 127}}));
+    press(c, Button::daw, 22);
+    assert(c.selected() == 15);
+    hostCommand(c, 3, 0x1c, {3});
+    hostCommand(c, 3, 0x10, {0, 0, 'N'});
+    hostCommand(c, 3, 0x12, {0, 63});
+    hostCommand(c, 1, 0x1c, {2});
+    hostCommand(c, 1, 0x2c, {1});
+    hostCommand(c, 2, 0x12, {0, 110});
+    assert(c.selected() == 15 && c.view().hostText && c.view().hostText[0] == 'N');
+    clear(c);
+    turn(c, InputKind::knob, 0, -1, 23);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 62}, {0x3b, 0xb0, 24, 62}}));
+    hostCommand(c, 3, 0x1c, {0});
+    assert(c.selected() == 15 && !c.view().hostLines);
+    press(c, Button::daw, 24);
+    press(c, Button::daw, 25);
+    assert(c.selected() == 1);
+
+    c.setUsb(false);
+    press(c, Button::daw, 30);
+    c.setUsb(true);
+    hostCommand(c, 3, 0x1c, {3});
+    assert(c.selected() == 0); // A panel choice made before enumeration takes priority.
+    c.setUsb(false);
+    c.setUsb(true);
+    hostCommand(c, 3, 0x1c, {3});
+    hostCommand(c, 1, 0x1c, {2});
+    assert(c.selected() == 15); // A new USB session can adopt its first claim.
+    std::puts("Concurrent host claims, Plugin preference, scoped feedback, release and USB reset OK");
 }
 
 void dawReturnTitle()
@@ -377,6 +448,7 @@ void dawReturnTitle()
 
             const Byte profile = cable == 2 ? 1 : 3;
             hostCommand(c, 1, 0x1c, {2});
+            hostCommand(c, cable, 0x2d, {profile});
             hostCommand(c, cable, 0x1c, {profile});
             hostCommand(c, cable, 0x10, {0, 0, 'P', 'L', 'U', 'G', 'I', 'N'});
             drawPanel(c.view());
@@ -386,8 +458,10 @@ void dawReturnTitle()
             std::vector<Byte> title{2, 'g'};
             title.resize(17, 0);
             hostCommand(c, 1, 0x19, title);
-            if (hostSelect) hostCommand(c, 1, 0x1c, title);
-            else press(c, Button::daw, 10);
+            if (hostSelect) {
+                hostCommand(c, 1, 0x2d, {0});
+                hostCommand(c, 1, 0x1c, title);
+            } else press(c, Button::daw, 10);
             hostCommand(c, 1, 0x19, {2});
             assert(c.selected() == 0 && !c.view().hostLines && !c.view().hostParameter);
             drawPanel(c.view());
@@ -582,6 +656,7 @@ void hostRowClear()
         hostCommand(c, cable, 0x10, {0, 4, 'O', 'L', 'D'});
         press(c, Button::daw, 20);
         hostCommand(c, cable, 0x10, {0, 0, 'N', 'E', 'W'}); // prefill before claiming
+        press(c, Button::daw, 20);
         hostCommand(c, cable, 0x1c, {profile});
         assert(c.view().hostLines);
         assert(std::string_view((*c.view().hostLines)[0].text.data()) == "NEW");
@@ -1315,6 +1390,7 @@ int main(int argc, char** argv)
     if (command == "smoke") smoke();
     if (command == "host-smoke") hostSmoke();
     if (command == "host-knob-handoff") hostKnobHandoff();
+    if (command == "concurrent-hosts") concurrentHosts();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();

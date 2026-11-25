@@ -205,6 +205,7 @@ private:
     void soundArpNote(Byte pitch, Byte velocity, unsigned length);
     Notes mappedNotes(unsigned index, Byte velocity) const;
     void knob(unsigned index, int delta);
+    bool acceptsKnobFeedback(unsigned cable) const;
     void setKnobMode(Byte mode);
     void adjustArpKnob(unsigned index, int delta);
     void changeOctave(int delta);
@@ -228,6 +229,7 @@ private:
     void resetClock();
     unsigned activeHostCable() const;
     int hostProfile() const;
+    unsigned pluginProgram() const;
 
     Presets presets_{};
     Program current_{};
@@ -256,7 +258,9 @@ private:
     std::uint32_t arpFlashStarted_ = 0, repeatFlashStarted_ = 0;
     std::uint32_t screenActivity_ = 0, screenPing_ = 0;
     Byte screenOwner_ = 0, padMuteRoute_ = 0, lastKnob_ = 0;
-    bool nksAvailable_ = false;
+    enum class HostState : Byte { unknown, available, released };
+    std::array<HostState, 3> hostStates_{};
+    bool hostAutoSelectPending_ = true, preferNks_ = false;
     Byte deviceId_ = 0;
     int screenRequest_ = -1;
     bool bootloaderRequested_ = false;

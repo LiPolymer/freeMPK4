@@ -3,6 +3,7 @@
 """Compare the rebuilt application with the supplied v1.43 image without connecting a device."""
 
 import argparse
+from itertools import permutations
 import os
 from pathlib import Path
 import struct
@@ -181,6 +182,25 @@ def check_host_sessions(stock, pristine, image, native):
         assert duplicate == tuple(ack if port == cable else b"" for port in range(4))
     print("Host enable notifications and idempotent screen acknowledgements checked byte for byte")
 
+    hosts = ((1, 2, 0), (2, 1, 1), (3, 3, 3))
+    mode_query = (0, vendor_message(0x2D))
+    for order in permutations(hosts):
+        packets = []
+        for cable, profile, _ in order:
+            packets.extend(((cable, vendor_message(0x1C, profile)), mode_query))
+        original = reference_session(stock, pristine, image, 0, packets, configured=True)
+        actual = actual_session(0, packets)
+        assert all(output[0] == vendor_message(0x2D, 0) for output in original[1::2]), order
+        assert all(output[0] == vendor_message(0x2D, order[0][2]) for output in actual[1::2]), order
+
+    for slot, (cable, profile, _) in zip((0, 1, 15), hosts):
+        packets = [(cable, vendor_message(0x1C, profile))]
+        packets.extend((port, vendor_message(0x1C, other)) for port, other, _ in hosts if port != cable)
+        packets.extend(((cable, vendor_message(0x1C, 0)), mode_query))
+        original = reference_session(stock, pristine, image, slot, packets, configured=True)
+        assert actual_session(slot, packets) == original, (slot, packets, original)
+    print("Six startup orders latch the first claim; background claims and active release match v1.43 after selection")
+
 
 def check_screen_heartbeat(stock, pristine, image, native):
     reference_session(stock, pristine, image, 0, [
@@ -333,6 +353,7 @@ def check_controller(stock, image, exe):
     print(native("smoke"))
     print(native("host-smoke"))
     print(native("host-knob-handoff"))
+    print(native("concurrent-hosts"))
     print(native("daw-return-title"))
     print(native("global-effects"))
     print(native("panel-smoke"))

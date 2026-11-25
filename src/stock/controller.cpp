@@ -106,7 +106,9 @@ void Controller::begin(const Presets& presets, unsigned index)
         std::copy_n(mpk4_key_curve_defaults[i], curves_[i].size(), curves_[i].begin());
     hostPadColours_.fill({});
     hostPadModes_.fill(6);
+    preferNks_ = false;
     load(index < programCount ? index : 0);
+    hostAutoSelectPending_ = true;
 }
 
 void Controller::restorePatterns(const PatternBank& patterns)
@@ -154,7 +156,8 @@ void Controller::setUsb(bool online)
     hostButtons_.fill({});
     hostPadModes_.fill(6);
     screenOwner_ = padMuteRoute_ = 0;
-    nksAvailable_ = false;
+    hostStates_.fill(HostState::unknown);
+    if (!online) hostAutoSelectPending_ = true;
     parameterExpires_ = now_;
     if (!online && extClock_) resetClock();
 }
@@ -204,6 +207,7 @@ Byte Controller::padRoutes() const
 void Controller::load(unsigned index, bool claimScreen)
 {
     if (index >= presets_.size()) return;
+    hostAutoSelectPending_ = false;
     if (index != selected_) {
         const int profile = hostProfile();
         if (profile >= 0) clearHostDisplay(profile);
@@ -211,6 +215,7 @@ void Controller::load(unsigned index, bool claimScreen)
         padMuteRoute_ = 0;
     }
     selected_ = index;
+    if (index == 1 || index == 15) preferNks_ = index == 15;
     activateProgram(presets_[index]);
     if (claimScreen) screenOwner_ = hostProfile() + 1;
     notifyProgramChange();
@@ -758,7 +763,7 @@ void Controller::button(unsigned index, bool down)
         if (repeatHeld_) repeatHoldUsed_ = true;
         if (shift_) show(Screen::load);
         else if (screen_ != Screen::home) show(Screen::home);
-        else load(selected_ == 1 || (selected_ == 15 && nksAvailable_) ? 0 : nksAvailable_ ? 15 : 1);
+        else load(selected_ == 1 || selected_ == 15 ? 0 : pluginProgram());
         break;
     case B::encoder: enter(); break;
     case B::minus: adjust(-1); break;
@@ -1006,6 +1011,13 @@ int Controller::hostProfile() const
     if (selected_ == 1) return 0;
     if (selected_ == 15) return 2;
     return -1;
+}
+
+unsigned Controller::pluginProgram() const
+{
+    const bool sic = hostStates_[0] == HostState::available;
+    const bool nks = hostStates_[2] == HostState::available;
+    return nks && (preferNks_ || !sic) ? 15 : 1;
 }
 
 void Controller::clearHostDisplay(unsigned profile)

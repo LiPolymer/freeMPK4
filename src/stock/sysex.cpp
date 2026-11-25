@@ -162,23 +162,33 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
             std::copy_n(payload + 1, 16, hostNames_[profile - 1].begin());
             hostNameVisible_[profile - 1] = true;
         }
-        if (profile == 3 && (enable || cable == 3)) nksAvailable_ = true;
-        if (enable && selected_ != programForProfile[profile - 1])
-            load(programForProfile[profile - 1], true);
+        if (enable || (cable && profile == profileForCable[cable] + 1))
+            hostStates_[profile - 1] = HostState::available;
+        if (enable && hostAutoSelectPending_) {
+            hostAutoSelectPending_ = false;
+            if (selected_ != programForProfile[profile - 1]) load(programForProfile[profile - 1], true);
+        }
         if (profile == hostProfile() + 1) {
             screenOwner_ = profile;
             refreshScreen();
         }
     } else if (enable) {
         const Byte released = cable ? profileForCable[cable] + 1 : hostProfile() + 1;
-        if (released) clearHostDisplay(released - 1);
-        if (screenOwner_ == released) screenOwner_ = 0;
-        if (released == 3) {
-            nksAvailable_ = false;
-            if (selected_ == programForProfile[2]) load(programForProfile[0]);
+        if (released) {
+            auto& host = hostStates_[released - 1];
+            if (host != HostState::unknown) host = HostState::released;
+            clearHostDisplay(released - 1);
         }
+        if (screenOwner_ == released) screenOwner_ = 0;
     }
     if (enable) screenStatus(cable, profile ? screenOwner_ : 0);
+}
+
+bool Controller::acceptsKnobFeedback(unsigned cable) const
+{
+    const auto active = activeHostCable();
+    // An identified background host cannot change the active performance profile.
+    return !active || !cable || cable == active || hostStates_[profileForCable[cable]] == HostState::unknown;
 }
 
 void Controller::notifyProgramChange()
@@ -254,7 +264,8 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         }
         break;
     case 0x12:
-        if (size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
+        if (size == 2 && payload[0] < knobValues_.size() && acceptsKnobFeedback(cable))
+            knobValues_[payload[0]] = payload[1];
         break;
     case 0x13: {
         const auto index = size == 1 ? payload[0] : keyCurve_;
@@ -315,14 +326,14 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         break;
     case 0x2c:
         if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
-        if (size == 1 && payload[0] < 2) setKnobMode(payload[0]);
+        if (size == 1 && payload[0] < 2 && acceptsKnobFeedback(cable)) setKnobMode(payload[0]);
         break;
     case 0x2d:
         if (!size) {
             const Byte mode = selected_ == 15 ? 3 : selected_ < 2 ? selected_ : 2;
             reply(cable, command, &mode, 1);
         } else if (size == 1 && payload[0] < 4) {
-            if (payload[0] == 3) nksAvailable_ = true;
+            if (payload[0] == 3) hostStates_[2] = HostState::available;
             load(payload[0] == 3 ? 15 : payload[0]);
         }
         break;
