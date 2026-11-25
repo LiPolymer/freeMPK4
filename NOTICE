@@ -1,0 +1,69 @@
+freeMPK4
+Open replacement firmware and tools for the Akai Professional MPK mini IV.
+Copyright (c) 2026 LiPolymer.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version. (See LICENSE.)
+
+The upstream and third-party components listed below remain under their
+respective GPLv3-compatible licenses.
+
+Upstream projects
+-----------------
+MPK-mini-IV-platformio (github.com/LiPolymer/MPK-mini-IV-platformio)
+  MIT License. Copyright (c) 2026 LiPolymer.
+  Direct upstream providing the PlatformIO template, mpk4-bsp C++17 BSP (lib/mpk4-bsp),
+  linker script (ld/app.ld), build/packaging hooks (scripts/), and flashing/layout tools (tools/).
+
+open-mpk4 (github.com/giusmarci/open-mpk4)
+  MIT License. Copyright (c) 2026 Gius.Marci.
+  Foundational upstream on which MPK-mini-IV-platformio is built: hardware reverse-engineering,
+  core HAL/C drivers, transactional flash storage (storage.c), and base flashing/image tooling.
+  Also includes the host-side UI preview utility (tools/ui-preview, see tools/ui-preview/LICENSE).
+
+Permission notice for the MIT-licensed upstream components above:
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+Trademarks and affiliation
+--------------------------
+freeMPK4 is an independent project by LiPolymer. It is not affiliated with, endorsed by, sponsored by,
+or supported by Akai Professional or inMusic Brands, Inc. "Akai Professional", "MPK", and "MPK mini" are
+trademarks of inMusic Brands, Inc.; they are used here only to identify the hardware this firmware runs on.
+
+Akai's firmware
+---------------
+This repository and its releases contain no Akai firmware, bootloader, or other Akai files. The flashing tools
+assemble an image on your own computer from Akai's stock firmware image, which tools/fetch_stock.py takes from
+Akai's own public installer (or from a file you already have) and checks against pinned sha256 checksums.
+
+Third-party code (vendor)
+-------------------------
+TinyUSB 0.21.0 (vendor/tinyusb, github.com/hathach/tinyusb)
+  MIT License. Copyright (c) 2012-2026, hathach (tinyusb.org) and contributors.
+  Full text: vendor/tinyusb/LICENSE. Individual files carry their own copyright lines.
+
+ArteryTek AT32F402/405 firmware library v2.1.5 (vendor/at32f402_405,
+github.com/ArteryTek/AT32F402_405_Firmware_Library)
+  BSD 3-Clause License. Copyright (c) 2022, Artery-MCU. Full text: vendor/at32f402_405/LICENSE.
+  The driver files also carry Artery Technology's own notice in their headers.
+
+Arm CMSIS core headers (vendor/at32f402_405/cmsis: cmsis_compiler.h, cmsis_gcc.h, cmsis_version.h,
+core_cm4.h, mpu_armv7.h)
+  Apache License 2.0. Copyright (c) 2009-2022 Arm Limited.
+  Full text: vendor/at32f402_405/cmsis/LICENSE-Apache-2.0.
