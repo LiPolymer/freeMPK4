@@ -121,70 +121,182 @@ constexpr Rgb565 background = rgb565(7, 17, 25);
 constexpr Rgb565 label = rgb565(133, 179, 196);
 constexpr Rgb565 accent = rgb565(95, 231, 202);
 constexpr Rgb565 foreground = rgb565(240, 250, 247);
-constexpr Rgb565 surface = rgb565(17, 37, 48);
+constexpr Rgb565 titleBand = rgb565(23, 68, 78);
+constexpr Rgb565 slotBadge = rgb565(46, 103, 108);
+constexpr Rgb565 menuPaper = rgb565(220, 235, 233);
+constexpr Rgb565 menuInk = rgb565(26, 52, 58);
+constexpr Rgb565 menuRule = rgb565(155, 186, 186);
+constexpr Rgb565 menuFocus = rgb565(30, 93, 99);
+constexpr int rowHeight = 24;
 constexpr Button panelButtons[] = {Button::octaveDown, Button::octaveUp, Button::arp, Button::latch,
     Button::noteRepeat, Button::tap, Button::bank, Button::minus, Button::plus, Button::shift,
     Button::daw, Button::undo, Button::loop, Button::play, Button::record, Button::overdub};
 
-void drawLocalParameter(Display::Canvas& canvas, const LocalParameter& parameter)
+void centeredRow(Display::Canvas& canvas, int y, Rgb565 colour, const char* line)
+{
+    const int count = std::strlen(line);
+    const int scale = textWidth(line, count, 2, true) <= Display::width - 12 ? 2 : 1;
+    const int width = textWidth(line, count, scale, true) - scale;
+    text(canvas, (Display::width - width) / 2, y + (rowHeight - 7 * scale) / 2, scale,
+         colour, line, count, true);
+}
+
+int nameLength(const char* name)
+{
+    const char* end = std::find(name, name + 16, '\0');
+    while (end != name && end[-1] == ' ') --end;
+    return end - name;
+}
+
+void drawPresetBand(Display::Canvas& canvas, int y, const View& view)
+{
+    constexpr int nameLeft = 44, nameRight = Display::width - 6, scale = 2;
+    const int count = nameLength(view.name);
+    const int width = textWidth(view.name, count, scale, true) - scale;
+    const int overflow = std::max(0, width - (nameRight - nameLeft));
+    unsigned offset = 0;
+    if (overflow) {
+        constexpr unsigned pause = 1500, step = 100;
+        const auto elapsed = (view.now - view.presetTitleAt) % (2 * pause + overflow * step);
+        if (elapsed >= pause) offset = std::min<unsigned>((elapsed - pause) / step + 1, overflow);
+    }
+
+    canvas.fillRect(0, y, Display::width, rowHeight, titleBand);
+    text(canvas, nameLeft - static_cast<int>(offset), y + 5, scale, foreground, view.name, count, true);
+    // Cover the marquee margins before drawing the fixed slot badge.
+    canvas.fillRect(0, y, nameLeft, rowHeight, titleBand);
+    canvas.fillRect(nameRight, y, Display::width - nameRight, rowHeight, titleBand);
+    char slot[12];
+    std::snprintf(slot, sizeof slot, "%02d", view.slot);
+    canvas.fillRect(6, y + 4, 31, 16, slotBadge);
+    text(canvas, 10, y + 5, scale, foreground, slot);
+}
+
+void drawHome(Display::Canvas& canvas, const View& view)
+{
+    drawPresetBand(canvas, 0, view);
+    char tempo[20];
+    if (view.external) std::snprintf(tempo, sizeof tempo, "BPM  EXT");
+    else std::snprintf(tempo, sizeof tempo, "BPM  %d", view.tempo);
+    const int count = std::strlen(tempo);
+    constexpr int scale = 2;
+    const int width = textWidth(tempo, count, scale, true) - scale;
+    text(canvas, Display::width - 6 - width, rowHeight + 5, scale, label, tempo, count, true);
+}
+
+void drawLocalParameter(Display::Canvas& canvas, const View& view)
 {
     using Kind = LocalParameter::Kind;
-    char detail[24], value[8];
+    const auto& parameter = *view.localParameter;
     const bool knob = parameter.kind == Kind::knobAbsolute || parameter.kind == Kind::knobRelative;
+    char control[16], value[8];
+    const char* name = control;
+    int count = 0;
     if (knob) {
-        std::snprintf(detail, sizeof detail, "K%u / CC %u", unsigned(parameter.index) + 1, unsigned(parameter.number));
-        if (parameter.knobName[0]) text(canvas, 7, 26, 1, foreground, parameter.knobName, 16);
-    } else {
-        const char* type = parameter.kind == Kind::padNote ? "Note" : parameter.kind == Kind::padCc ? "CC" : "PC";
-        std::snprintf(detail, sizeof detail, "Pad %c%u / %s %u", 'A' + parameter.index / 8,
-                      1u + parameter.index % 8, type, unsigned(parameter.number));
-        if (parameter.kind != Kind::padProgram)
-            text(canvas, 7, 26, 1, label, parameter.kind == Kind::padNote ? "Velocity" : "Value");
-    }
-    text(canvas, 7, 7, 1, accent, detail);
-    canvas.fillRect(7, 18, 146, 1, label);
-    if (parameter.kind == Kind::knobRelative) {
-        text(canvas, 7, 43, 2, foreground, parameter.value >= 64 ? "-" : "+");
-    } else {
-        const auto number = parameter.kind == Kind::padProgram ? parameter.number : parameter.value;
-        std::snprintf(value, sizeof value, "%u", unsigned(number));
-        text(canvas, 7, 43, 2, foreground, value);
-        if (parameter.kind != Kind::padProgram) {
-            canvas.fillRect(7, 68, 146, 3, label);
-            if (number) canvas.fillRect(7, 68, 146 * number / 127, 3, accent);
+        if (parameter.knobName && parameter.knobName[0]) {
+            name = parameter.knobName;
+            count = nameLength(name);
         }
+        if (!count) {
+            name = control;
+            count = std::snprintf(control, sizeof control, "Knob %u", 1u + parameter.index);
+        }
+    } else {
+        count = std::snprintf(control, sizeof control, "Pad %c%u", 'A' + parameter.index / 8,
+                              1u + parameter.index % 8);
+    }
+    drawPresetBand(canvas, 0, view);
+    const int scale = textWidth(name, count, 2, true) <= Display::width - 12 ? 2 : 1;
+    text(canvas, 7, rowHeight + (rowHeight - 7 * scale) / 2, scale, label, name, count, true);
+    constexpr int valueY = 2 * rowHeight + 5;
+    if (parameter.kind == Kind::knobRelative) {
+        text(canvas, 7, valueY, 2, foreground, parameter.value >= 64 ? "DEC" : "INC");
+    } else if (parameter.kind == Kind::padProgram) {
+        text(canvas, 7, valueY, 2, foreground, "---");
+    } else {
+        std::snprintf(value, sizeof value, "%03u", unsigned(parameter.value));
+        text(canvas, 7, valueY, 2, foreground, value);
+        constexpr int barX = 81, barWidth = Display::width - 7 - barX;
+        canvas.fillRect(barX, valueY + 3, barWidth, 8, titleBand);
+        canvas.fillRect(barX, valueY + 3, barWidth * parameter.value / 127, 8, accent);
     }
 }
 
 void drawMenuRows(Display::Canvas& canvas, const View& view)
 {
-    char valueBuffer[12];
-    const auto valueText = [&](const char* choice, int value, const char* unit) {
-        if (choice) return choice;
-        std::snprintf(valueBuffer, sizeof valueBuffer, "%d%s", value, unit ? unit : "");
-        return static_cast<const char*>(valueBuffer);
+    constexpr int split = 91, valueX = split + 4, railX = 155;
+    canvas.fillRect(0, rowHeight, Display::width, Display::height - rowHeight, menuPaper);
+    canvas.fillRect(split, rowHeight + 2, 1, 2 * rowHeight - 4, menuRule);
+    canvas.fillRect(6, 2 * rowHeight, railX - 9, 1, menuRule);
+    const auto row = [&](int y, const char* name, const char* choice, int value, const char* unit, bool active) {
+        char buffer[16];
+        if (!choice) {
+            std::snprintf(buffer, sizeof buffer, "%d%s", value, unit ? unit : "");
+            choice = buffer;
+        }
+        const bool labelFocus = active && !view.editing;
+        const bool valueFocus = active && view.editing;
+        if (labelFocus) {
+            canvas.fillRect(2, y + 2, split - 3, rowHeight - 3, menuFocus);
+            canvas.fillRect(2, y + 2, 2, rowHeight - 3, accent);
+        } else if (valueFocus) {
+            canvas.fillRect(split + 2, y + 2, railX - split - 4, rowHeight - 3, menuFocus);
+            canvas.fillRect(split + 2, y + 2, 2, rowHeight - 3, accent);
+        }
+        const int nameCount = std::strlen(name);
+        const int nameScale = textWidth(name, nameCount, 2, true) <= split - 7 ? 2 : 1;
+        const int nameWidth = textWidth(name, nameCount, nameScale, true) - nameScale;
+        text(canvas, split - 5 - nameWidth, y + (rowHeight - 7 * nameScale) / 2,
+             nameScale, labelFocus ? foreground : menuInk, name, nameCount, true);
+        const int valueCount = std::strlen(choice);
+        const int valueScale = textWidth(choice, valueCount, 2, true) - 2 <= railX - valueX - 2 ? 2 : 1;
+        text(canvas, valueX, y + (rowHeight - 7 * valueScale) / 2,
+             valueScale, valueFocus ? foreground : menuInk, choice, valueCount, true);
     };
-    if (view.editing) {
-        canvas.fillRect(7, 29, 146, 40, surface);
-        canvas.fillRect(7, 29, 2, 40, accent);
-        text(canvas, 14, 34, 1, foreground, view.parameter);
-        text(canvas, 14, 49, 2, accent, valueText(view.displayValue, view.value, view.unit));
+    const auto& neighbour = view.neighbour;
+    const int top = rowHeight, bottom = 2 * rowHeight;
+    const bool selectedBelow = neighbour.above && neighbour.label;
+    row(selectedBelow ? bottom : top, view.parameter, view.displayValue, view.value, view.unit, true);
+    if (neighbour.label)
+        row(selectedBelow ? top : bottom, neighbour.label, neighbour.choice, neighbour.value, neighbour.unit, false);
+
+    const int railHeight = 2 * rowHeight - 3;
+    canvas.fillRect(railX, top + 2, 3, railHeight, menuRule);
+    const auto markerTop = railHeight * view.menuField / view.menuFieldCount;
+    const auto markerBottom = railHeight * (view.menuField + 1) / view.menuFieldCount;
+    canvas.fillRect(railX, top + 2 + markerTop, 3, markerBottom - markerTop, menuFocus);
+}
+
+void drawLocalMenu(Display::Canvas& canvas, const View& view)
+{
+    if (view.screen == Screen::program) {
+        centeredRow(canvas, 0, accent, "Move");
+        centeredRow(canvas, rowHeight, foreground, "a pad or knob");
+        centeredRow(canvas, 2 * rowHeight, foreground, "to edit");
+        return;
+    }
+    if (view.screen == Screen::load || view.screen == Screen::save) {
+        const bool loading = view.screen == Screen::load;
+        drawPresetBand(canvas, loading ? 0 : rowHeight, view);
+        centeredRow(canvas, loading ? rowHeight : 0, foreground, view.title);
+        centeredRow(canvas, 2 * rowHeight, label, view.message);
         return;
     }
 
-    const auto row = [&](int y, const char* name, const char* value, Rgb565 colour) {
-        text(canvas, 14, y + 7, 1, colour, name);
-        const auto width = static_cast<int>(std::strlen(value)) * 6;
-        text(canvas, 146 - width, y + 7, 1, colour, value);
-    };
-    const auto& neighbour = view.neighbour;
-    const int selectedY = neighbour.above && neighbour.label ? 49 : 26;
-    canvas.fillRect(7, selectedY, 146, 21, surface);
-    canvas.fillRect(7, selectedY, 2, 21, accent);
-    row(selectedY, view.parameter, valueText(view.displayValue, view.value, view.unit), foreground);
-    if (neighbour.label)
-        row(neighbour.above ? 26 : 49, neighbour.label,
-            valueText(neighbour.choice, neighbour.value, neighbour.unit), label);
+    char buffer[24];
+    const char* title = view.title;
+    if (view.screen == Screen::pad) {
+        std::snprintf(buffer, sizeof buffer, "Pad Edit %c%u", 'A' + view.editorTarget / 8,
+                      1u + view.editorTarget % 8);
+        title = buffer;
+    } else if (view.screen == Screen::knob) {
+        std::snprintf(buffer, sizeof buffer, "Knob Edit K%u", 1u + view.editorTarget);
+        title = buffer;
+    }
+    canvas.fillRect(0, 0, Display::width, rowHeight, titleBand);
+    centeredRow(canvas, 0, foreground, title);
+    if (view.menuFieldCount) drawMenuRows(canvas, view);
+    else if (view.message) centeredRow(canvas, rowHeight, foreground, view.message);
 }
 
 } // namespace
@@ -231,43 +343,11 @@ void drawPanel(const View& view)
                 text(canvas, x, row.textTop(i), scale, row.foreground, row.text.data(), count, daw);
             }
         } else if (view.localParameter) {
-            drawLocalParameter(canvas, *view.localParameter);
+            drawLocalParameter(canvas, view);
         } else if (view.title[0]) {
-            char buffer[28];
-            const char* title = view.title;
-            if (view.screen == Screen::pad) {
-                std::snprintf(buffer, sizeof buffer, "Pad Edit / %c%d", 'A' + view.editorTarget / 8,
-                              1 + view.editorTarget % 8);
-                title = buffer;
-            } else if (view.screen == Screen::knob) {
-                std::snprintf(buffer, sizeof buffer, "Knob Edit / K%d", view.editorTarget + 1);
-                title = buffer;
-            }
-            text(canvas, 7, 6, 1, accent, title);
-            canvas.fillRect(7, 18, 146, 1, label);
-            if (view.parameter) {
-                drawMenuRows(canvas, view);
-            } else if (view.screen == Screen::load || view.screen == Screen::save) {
-                std::snprintf(buffer, sizeof buffer, "%02d", view.slot);
-                text(canvas, 7, 27, 1, label, buffer);
-                const auto length = std::find(view.name, view.name + 16, '\0') - view.name;
-                text(canvas, 7, 41, length <= 12 ? 2 : 1, foreground, view.name, 16);
-                text(canvas, 7, 64, 1, label, view.message);
-            } else if (view.message) {
-                text(canvas, 7, 36, 1, foreground, view.message);
-            }
+            drawLocalMenu(canvas, view);
         } else {
-            char buffer[28];
-            std::snprintf(buffer, sizeof buffer, "%02d", view.slot);
-            canvas.fillRect(7, 5, 25, 14, surface);
-            text(canvas, 14, 8, 1, accent, buffer);
-            const auto length = std::find(view.name, view.name + 16, '\0') - view.name;
-            text(canvas, 7, 30, length <= 12 ? 2 : 1, foreground, view.name, 16);
-            canvas.fillRect(7, 57, 146, 15, surface);
-            if (view.external) std::snprintf(buffer, sizeof buffer, "BPM  EXT");
-            else std::snprintf(buffer, sizeof buffer, "BPM  %d", view.tempo);
-            const auto width = static_cast<int>(std::strlen(buffer)) * 6;
-            text(canvas, 147 - width, 61, 1, label, buffer);
+            drawHome(canvas, view);
         }
         if (dawOverlay) {
             // DAW's parameter layer replaces rows 1 and 2 of the large host display.

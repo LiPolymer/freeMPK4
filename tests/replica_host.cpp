@@ -1216,8 +1216,96 @@ void presetMenus(unsigned slot)
     }
 }
 
+void localLayout()
+{
+    auto presets = defaults();
+    std::copy_n("Long Preset ABCD", 16, presets[2].bytes.begin());
+    Controller c;
+    c.begin(presets, 2);
+    c.setUsb(true);
+    const auto render = [&] { drawPanel(c.view()); return frame; };
+    const auto at = [](int x, int y) { return y * Display::width + x; };
+
+    const auto home = render();
+    assert(home[at(0, 0)] != home[at(0, 24)] && home[at(6, 4)] != home[at(0, 0)]);
+    assert(home[at(0, 24)] == home[at(0, 48)]);
+    assert(std::any_of(home.begin() + at(0, 24), home.begin() + at(0, 48),
+                       [&](auto pixel) { return pixel != home[at(0, 24)]; }));
+    assert(std::all_of(home.begin() + at(0, 48), home.end(),
+                       [&](auto pixel) { return pixel == home[at(0, 48)]; }));
+    c.advance(1499);
+    assert(render() == home);
+    c.advance(1900);
+    const auto scrolled = render();
+    assert(scrolled != home);
+    for (int y = 0; y < 24; ++y) {
+        assert(std::equal(home.begin() + at(0, y), home.begin() + at(44, y), scrolled.begin() + at(0, y)));
+        assert(std::equal(home.begin() + at(154, y), home.begin() + at(0, y + 1), scrolled.begin() + at(154, y)));
+    }
+    assert(std::equal(home.begin() + at(0, 24), home.end(), scrolled.begin() + at(0, 24)));
+    const std::vector<Byte> name(presets[2].bytes.begin(), presets[2].bytes.begin() + 16);
+    hostCommand(c, 0, 0x6d, name);
+    assert(render() == home);
+
+    const auto shortcut = [&](Button key, unsigned now) {
+        button(c, Button::shift, true, now);
+        press(c, key, now);
+        button(c, Button::shift, false, now);
+    };
+    shortcut(Button::daw, 2000);
+    assert(c.view().screen == Screen::load);
+    const auto load = render();
+    assert(load[at(0, 0)] == home[at(0, 0)] && load[at(0, 24)] == home[at(0, 24)]);
+    c.advance(3900);
+    assert(render() != load);
+    turn(c, InputKind::encoder, 0, 1, 4000);
+    turn(c, InputKind::encoder, 0, -1, 4010);
+    assert(render() == load);
+    press(c, Button::daw, 4015);
+    shortcut(Button::octaveUp, 4020);
+    assert(c.view().screen == Screen::save);
+    const auto save = render();
+    assert(save[at(0, 0)] == home[at(0, 24)] && save[at(0, 24)] == home[at(0, 0)]);
+    assert(std::equal(home.begin(), home.begin() + at(0, 24), save.begin() + at(0, 24)));
+
+    press(c, Button::daw, 4025);
+    shortcut(Button::loop, 4030);
+    assert(c.view().screen == Screen::global);
+    const auto browse = render();
+    assert(browse[at(10, 27)] != browse[at(140, 27)]);
+    press(c, Button::encoder, 4040);
+    assert(c.view().editing);
+    const auto edit = render();
+    assert(edit[at(10, 27)] == browse[at(140, 27)] && edit[at(140, 27)] == browse[at(10, 27)]);
+    assert(std::equal(browse.begin() + at(0, 48), browse.end(), edit.begin() + at(0, 48)));
+    turn(c, InputKind::encoder, 0, 1, 4050);
+    const auto changed = render();
+    assert(changed != edit && std::equal(edit.begin() + at(0, 48), edit.end(), changed.begin() + at(0, 48)));
+
+    press(c, Button::encoder, 4060);
+    turn(c, InputKind::encoder, 0, 20, 4070);
+    assert(c.view().neighbour.above);
+    const auto last = render();
+    assert(last[at(10, 51)] == browse[at(10, 27)] && last[at(10, 27)] == browse[at(140, 27)]);
+    assert(last[at(155, 70)] == browse[at(155, 26)] && last[at(155, 26)] != browse[at(155, 26)]);
+
+    press(c, Button::daw, 4080);
+    shortcut(Button::arp, 4090);
+    turn(c, InputKind::encoder, 0, 8, 4100);
+    press(c, Button::encoder, 4110);
+    turn(c, InputKind::encoder, 0, 1, 4120);
+    assert(c.view().external);
+    press(c, Button::daw, 4130);
+    const auto external = render();
+    assert(std::equal(home.begin(), home.begin() + at(0, 24), external.begin()));
+    assert(!std::equal(home.begin() + at(0, 24), home.begin() + at(0, 48), external.begin() + at(0, 24)));
+    assert(std::equal(home.begin() + at(0, 48), home.end(), external.begin() + at(0, 48)));
+    std::puts("Local framebuffer preset marquee, selector order, menu focus and BPM rows OK");
+}
+
 void localUi()
 {
+    localLayout();
     Controller c;
     c.begin(defaults(), 2);
     c.setUsb(true);
@@ -1227,7 +1315,7 @@ void localUi()
     const auto* knob = c.view().localParameter;
     assert(knob && knob->kind == LocalParameter::Kind::knobAbsolute && knob->value == 4 && knob->number == 24);
     drawPanel(c.view());
-    assert(frame != home);
+    assert(frame != home && std::equal(home.begin(), home.begin() + 24 * Display::width, frame.begin()));
     c.advance(3099);
     assert(c.view().localParameter);
     c.advance(3100);
@@ -1237,8 +1325,13 @@ void localUi()
     c.input({InputKind::padOn, 1, 90, 0, 0}, 3200);
     const auto* pad = c.view().localParameter;
     assert(pad && pad->kind == LocalParameter::Kind::padNote && pad->index == 1 && pad->number == 37 && pad->value == 90);
+    drawPanel(c.view());
+    const auto padHeld = frame;
     c.input({InputKind::padOff, 1, 0, 0, 0}, 3210);
     assert(c.view().localParameter && c.view().localParameter->value == 0);
+    drawPanel(c.view());
+    constexpr int bar = 56 * Display::width + 81;
+    assert(frame[bar] != padHeld[bar] && frame[bar] == padHeld[bar + 71]);
 
     button(c, Button::shift, true, 3300);
     press(c, Button::octaveDown, 3300);

@@ -80,6 +80,8 @@ struct View {
     Screen screen;
     int editorTarget;
     MenuNeighbour neighbour;
+    unsigned menuField, menuFieldCount;
+    std::uint32_t presetTitleAt;
 };
 
 struct GlobalSettings {
@@ -295,6 +297,7 @@ private:
     Queue<256> usb_;
     Queue<128> din_;
     std::uint32_t now_ = 0, clockTime_ = 0, nextClock_ = 0, lastTap_ = 0, keyOrder_ = 0;
+    std::uint32_t presetTitleAt_ = 0;
     std::uint32_t externalEdge_ = 0, externalPeriod_ = 0;
     std::uint32_t rng_ = 0;
     std::uint16_t dirtyPresets_ = 0;

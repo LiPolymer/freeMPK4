@@ -230,6 +230,7 @@ void Controller::activateProgram(const Program& program)
 {
     silence();
     current_ = program;
+    if (screen_ == Screen::home) presetTitleAt_ = now_;
     octave_ = static_cast<Byte>(std::clamp((current_.bytes[0x12] < 64 ? current_.bytes[0x12] : current_.bytes[0x12] - 128) + 4, 0, 8));
     octaveFlashStarted_ = now_;
     octaveFlashing_ = octave_ != 4;
@@ -859,6 +860,8 @@ void Controller::show(Screen screen)
     field_ = 0;
     editing_ = false;
     localParameterExpires_ = now_;
+    if (screen == Screen::home || screen == Screen::load || screen == Screen::save)
+        presetTitleAt_ = now_;
     if (screen == Screen::saveDone || screen == Screen::saveProtected || screen == Screen::editProtected)
         screenExpires_ = now_ + 2000;
     if (screen == Screen::load || screen == Screen::save)
@@ -969,7 +972,9 @@ void Controller::adjust(int delta)
     if (repeatHeld_ && screen_ == Screen::repeat) repeatHoldUsed_ = true;
     if (screen_ == Screen::load || screen_ == Screen::save) {
         const int limit = screen_ == Screen::save || candidate_ == 15 ? 15 : 14;
+        const auto previous = candidate_;
         candidate_ = static_cast<unsigned>(std::clamp(static_cast<int>(candidate_) + delta, 0, limit));
+        if (candidate_ != previous) presetTitleAt_ = now_;
         return;
     }
     const auto count = settingCount();
@@ -1136,7 +1141,8 @@ View Controller::view() const
             bank_, static_cast<int>(tempo_),
             static_cast<int>((selecting ? candidate_ : selected_) + 1),
             editing_, extClock_ != 0, sustain_, now_, hostLines, hostParameter,
-            localParameter, message, s.unit, screen_, static_cast<int>(target_), neighbour};
+            localParameter, message, s.unit, screen_, static_cast<int>(target_), neighbour,
+            field_, options, presetTitleAt_};
 }
 
 std::uint32_t Controller::padRgb(unsigned index) const
@@ -1594,7 +1600,10 @@ void Controller::advance(std::uint32_t now, std::uint32_t ticks)
     now_ = now;
     clockTime_ = ticks;
     if (static_cast<std::int32_t>(now_ - screenExpires_) >= 0) {
-        if (screen_ == Screen::saveProtected) screen_ = Screen::save;
+        if (screen_ == Screen::saveProtected) {
+            screen_ = Screen::save;
+            presetTitleAt_ = now_;
+        }
         else if (screen_ == Screen::saveDone || screen_ == Screen::editProtected) show(Screen::home);
     }
     const auto profile = hostProfile();

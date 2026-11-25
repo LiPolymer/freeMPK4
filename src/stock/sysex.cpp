@@ -439,6 +439,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         else if (size <= 16) {
             std::fill_n(current_.bytes.begin(), 16, 0);
             std::copy_n(payload, size, current_.bytes.begin());
+            if (screen_ == Screen::home) presetTitleAt_ = now_;
         }
         break;
     case 0x6e:
