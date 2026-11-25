@@ -141,6 +141,12 @@ void centeredRow(Display::Canvas& canvas, int y, Rgb565 colour, const char* line
          colour, line, count, true);
 }
 
+void leftAlignedRow(Display::Canvas& canvas, int y, Rgb565 colour, const char* line, int count)
+{
+    const int scale = textWidth(line, count, 2, true) <= Display::width - 12 ? 2 : 1;
+    text(canvas, 7, y + (rowHeight - 7 * scale) / 2, scale, colour, line, count, true);
+}
+
 int nameLength(const char* name)
 {
     const char* end = std::find(name, name + 16, '\0');
@@ -206,8 +212,7 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
                               1u + parameter.index % 8);
     }
     drawPresetBand(canvas, 0, view);
-    const int scale = textWidth(name, count, 2, true) <= Display::width - 12 ? 2 : 1;
-    text(canvas, 7, rowHeight + (rowHeight - 7 * scale) / 2, scale, label, name, count, true);
+    leftAlignedRow(canvas, rowHeight, label, name, count);
     constexpr int valueY = 2 * rowHeight + 5;
     if (parameter.kind == Kind::knobRelative) {
         text(canvas, 7, valueY, 2, foreground, parameter.value >= 64 ? "DEC" : "INC");
@@ -220,6 +225,15 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
         canvas.fillRect(barX, valueY + 3, barWidth, 8, titleBand);
         canvas.fillRect(barX, valueY + 3, barWidth * parameter.value / 127, 8, accent);
     }
+}
+
+void drawPluginParameter(Display::Canvas& canvas, const View& view)
+{
+    const auto& parameter = *view.hostParameter;
+    canvas.fillRect(0, 0, Display::width, rowHeight, titleBand);
+    leftAlignedRow(canvas, 0, foreground, view.name, nameLength(view.name));
+    leftAlignedRow(canvas, rowHeight, label, parameter.name.data(), std::strlen(parameter.name.data()));
+    leftAlignedRow(canvas, 2 * rowHeight, foreground, parameter.value.data(), std::strlen(parameter.value.data()));
 }
 
 void drawMenuRows(Display::Canvas& canvas, const View& view)
@@ -308,9 +322,7 @@ void drawPanel(const View& view)
         const bool dawOverlay = daw && view.hostParameter;
         canvas.clear(view.hostLines && (!view.hostParameter || dawOverlay) ? 0 : background);
         if (view.hostParameter && !dawOverlay) {
-            text(canvas, 7, 12, 1, label, view.name, 16);
-            text(canvas, 7, 31, 1, accent, view.hostParameter->name.data());
-            text(canvas, 7, 49, 2, foreground, view.hostParameter->value.data());
+            drawPluginParameter(canvas, view);
             return;
         }
         if (view.hostLines) {

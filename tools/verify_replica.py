@@ -537,6 +537,7 @@ def check_controller(stock, image, exe):
     print(native("daw-screen-handoff"))
     print(native("daw-return-title"))
     print(native("daw-knob-overlay"))
+    print(native("plugin-knob-overlay"))
     print(native("global-effects"))
     print(native("panel-smoke"))
     print(native("host-row-clear"))

@@ -681,6 +681,70 @@ void dawKnobOverlay()
     std::puts("DAW knob overlay keeps the host header and centers live parameter text in two rows");
 }
 
+void pluginKnobOverlay()
+{
+    constexpr int width = Display::width;
+    const auto word = [](Rgb565 rgb) { return static_cast<std::uint16_t>((rgb << 8) | (rgb >> 8)); };
+    const auto background = word(rgb565(7, 17, 25));
+    const auto title = word(rgb565(23, 68, 78));
+    const auto label = word(rgb565(133, 179, 196));
+    const auto foreground = word(rgb565(240, 250, 247));
+    for (unsigned cable : {2u, 3u}) {
+        Controller c;
+        c.begin(defaults(), cable == 2 ? 1 : 15);
+        c.setUsb(true);
+        std::vector<Byte> claim{static_cast<Byte>(cable == 2 ? 1 : 3)};
+        const std::string_view hostName = "ABCDEFGHIJKLMNOP";
+        claim.insert(claim.end(), hostName.begin(), hostName.end());
+        hostCommand(c, cable, 0x1c, claim);
+        hostCommand(c, cable, 0x14, {2, 0, 1, 31, 63, 31, 0, 50, 18});
+        hostCommand(c, cable, 0x10, {2, 0, 'H', 'O', 'S', 'T'});
+        drawPanel(c.view());
+        const auto hostFrame = frame;
+
+        std::vector<Byte> parameters(128, ' ');
+        std::memcpy(parameters.data(), "Low Gain", 8);
+        std::memcpy(parameters.data() + 64, "-28.3 dB", 8);
+        hostCommand(c, cable, 0x1d, parameters);
+        turn(c, InputKind::knob, 0, 1, 100);
+        assert(c.view().hostParameter);
+        drawPanel(c.view());
+        const auto overlay = frame;
+        const auto hasColour = [&](int top, int bottom, auto colour) {
+            return std::find(frame.begin() + width * top, frame.begin() + width * bottom, colour)
+                   != frame.begin() + width * bottom;
+        };
+        assert(frame[0] == title && frame[width * 23] == title);
+        assert(frame[width * 24] == background && frame[width * 72] == background);
+        assert(hasColour(0, 24, foreground) && hasColour(24, 48, label) && hasColour(48, 72, foreground));
+
+        // The entire 16-byte title fits. Replacing the last glyph touches only the top row.
+        claim.back() = 'X';
+        hostCommand(c, cable, 0x1c, claim);
+        drawPanel(c.view());
+        assert(frame != overlay);
+        assert(std::equal(frame.begin() + width * 24, frame.end(), overlay.begin() + width * 24));
+        const auto longerValue = frame;
+
+        std::fill_n(parameters.begin() + 64, 8, static_cast<Byte>(' '));
+        std::memcpy(parameters.data() + 64, "1%", 2);
+        hostCommand(c, cable, 0x1d, parameters);
+        drawPanel(c.view());
+        assert(frame != longerValue);
+        assert(std::equal(frame.begin(), frame.begin() + width * 48, longerValue.begin()));
+        for (int y = 48; y < Display::height; ++y)
+            assert(std::all_of(frame.begin() + y * width + 32, frame.begin() + (y + 1) * width,
+                               [&](auto pixel) { return pixel == background; }));
+
+        c.advance(1599);
+        assert(c.view().hostParameter);
+        c.advance(1600);
+        drawPanel(c.view());
+        assert(!c.view().hostParameter && frame == hostFrame);
+    }
+    std::puts("SIC/NKS overlay title, parameter and value rows use the local style and restore the host frame");
+}
+
 void panelSmoke()
 {
     for (unsigned cable : {1u, 3u}) {
@@ -1905,6 +1969,7 @@ int main(int argc, char** argv)
     if (command == "daw-screen-handoff") dawScreenHandoff();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "daw-knob-overlay") dawKnobOverlay();
+    if (command == "plugin-knob-overlay") pluginKnobOverlay();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();
     if (command == "host-mixed-rows") hostMixedRows();
