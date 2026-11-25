@@ -149,6 +149,7 @@ void smoke()
     button(c, Button::shift, true, 60);
     button(c, Button::daw, true, 61);
     assert(std::string_view(c.view().title) == "Load Program");
+    turn(c, InputKind::encoder, 0, 2, 61);
     button(c, Button::encoder, true, 62);
     assert(c.selected() == 2 && std::string_view(c.view().name) == "USER1");
     button(c, Button::shift, false, 63);
@@ -748,7 +749,7 @@ void panelSmoke()
         turn(c, InputKind::encoder, 0, 8, time);
         const auto clock = c.view();
         assert(std::string_view(clock.parameter) == "Clock" && std::string_view(clock.displayValue) == "Int");
-        assert(std::string_view(clock.previousParameter) == "Rnd%" && std::string_view(clock.nextParameter) == "Gate");
+        assert(std::string_view(clock.previousParameter) == "Rnd%" && std::string_view(clock.nextParameter) == "GATE");
         press(c, Button::encoder, time);
         turn(c, InputKind::encoder, 0, 1, time);
         press(c, Button::encoder, time);
@@ -1118,6 +1119,12 @@ void startupLights()
     }
 }
 
+std::string menuValue(const View& view)
+{
+    if (view.displayValue) return view.displayValue;
+    return std::to_string(view.value) + (view.unit ? view.unit : "");
+}
+
 void globalMenu(unsigned slot)
 {
     Controller c;
@@ -1127,22 +1134,19 @@ void globalMenu(unsigned slot)
     press(c, Button::loop);
     button(c, Button::shift, false, 0);
     assert(std::string_view(c.view().title) == "Global");
-    const auto displayValue = [](const View& view) {
-        return view.displayValue ? std::string(view.displayValue) : std::to_string(view.value);
-    };
     for (unsigned field = 0; field < 14; ++field) {
         const auto row = c.view();
         assert(!row.editing && (row.nextParameter != nullptr) == (field < 13));
-        const auto initial = displayValue(row);
+        const auto initial = menuValue(row);
         button(c, Button::encoder, true, 10);
         const auto pressed = c.view().editing;
         button(c, Button::encoder, false, 20);
         assert(pressed && c.view().editing);
         const unsigned steps = field == 4 ? 220 : 25;
         for (unsigned i = 0; i < steps; ++i) turn(c, InputKind::encoder, 0, -1, 30);
-        const auto minimum = displayValue(c.view());
+        const auto minimum = menuValue(c.view());
         for (unsigned i = 0; i < steps; ++i) turn(c, InputKind::encoder, 0, 1, 35);
-        const auto maximum = displayValue(c.view());
+        const auto maximum = menuValue(c.view());
         press(c, Button::encoder, 40);
         assert(!c.view().editing);
         std::printf("%s|%s|%s|%s\n", row.parameter, initial.c_str(), minimum.c_str(), maximum.c_str());
@@ -1151,6 +1155,123 @@ void globalMenu(unsigned slot)
     assert(std::string_view(c.view().parameter) == "DINsrc");
     press(c, Button::daw, 60);
     assert(c.view().title[0] == 0 && c.selected() == slot);
+}
+
+void localMenu(std::string_view menu)
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    button(c, Button::shift, true, 0);
+    if (menu == "arp") press(c, Button::arp);
+    else if (menu == "repeat") press(c, Button::noteRepeat);
+    else if (menu == "scale" || menu == "chord")
+        c.input({InputKind::padOn, static_cast<Byte>(menu == "scale" ? 7 : 5), 90, 0, 0}, 0);
+    else press(c, Button::octaveDown);
+    button(c, Button::shift, false, 0);
+    if (menu == "pad") c.input({InputKind::padOn, 0, 90, 0, 0}, 0);
+    if (menu == "knob") turn(c, InputKind::knob, 4, 1);
+
+    for (;;) {
+        const auto row = c.view();
+        assert(row.parameter && !row.editing);
+        const auto initial = menuValue(row);
+        press(c, Button::encoder);
+        assert(c.view().editing);
+        turn(c, InputKind::encoder, 0, -127);
+        const auto minimum = menuValue(c.view());
+        turn(c, InputKind::encoder, 0, 127);
+        const auto maximum = menuValue(c.view());
+        press(c, Button::encoder);
+        assert(!c.view().editing);
+        std::printf("%s|%s|%s|%s\n", row.parameter, initial.c_str(), minimum.c_str(), maximum.c_str());
+        if (!row.nextParameter) break;
+        turn(c, InputKind::encoder, 0, 1);
+    }
+}
+
+void presetMenus(unsigned slot)
+{
+    constexpr Button keys[] = {Button::daw, Button::octaveUp, Button::octaveDown};
+    for (const auto key : keys) {
+        Controller c;
+        c.begin(defaults(), slot);
+        c.setUsb(true);
+        button(c, Button::shift, true, 0);
+        press(c, key);
+        button(c, Button::shift, false, 0);
+        const auto view = c.view();
+        if (key == Button::octaveDown) {
+            std::puts(view.screen == Screen::editProtected ? "protected" : "edit");
+        } else {
+            press(c, Button::minus);
+            assert(c.view().slot == view.slot);
+            turn(c, InputKind::encoder, 0, 20);
+            const auto upper = c.view().slot;
+            turn(c, InputKind::encoder, 0, -20);
+            const auto lower = c.view().slot;
+            turn(c, InputKind::encoder, 0, 20);
+            std::printf("%d %d %d %d\n", view.slot, upper, lower, c.view().slot);
+        }
+    }
+}
+
+void localUi()
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    drawPanel(c.view());
+    const auto home = frame;
+    turn(c, InputKind::knob, 0, 4, 100);
+    const auto* knob = c.view().localParameter;
+    assert(knob && knob->kind == LocalParameter::Kind::knobAbsolute && knob->value == 4 && knob->number == 24);
+    drawPanel(c.view());
+    assert(frame != home);
+    c.advance(3099);
+    assert(c.view().localParameter);
+    c.advance(3100);
+    drawPanel(c.view());
+    assert(frame == home);
+
+    c.input({InputKind::padOn, 1, 90, 0, 0}, 3200);
+    const auto* pad = c.view().localParameter;
+    assert(pad && pad->kind == LocalParameter::Kind::padNote && pad->index == 1 && pad->number == 37 && pad->value == 90);
+    c.input({InputKind::padOff, 1, 0, 0, 0}, 3210);
+    assert(c.view().localParameter && c.view().localParameter->value == 0);
+
+    button(c, Button::shift, true, 3300);
+    press(c, Button::octaveDown, 3300);
+    c.input({InputKind::padOn, 2, 90, 0, 0}, 3301);
+    button(c, Button::shift, false, 3301);
+    assert(c.view().screen == Screen::pad && c.view().editorTarget == 2);
+    turn(c, InputKind::encoder, 0, 3, 3302);
+    c.input({InputKind::padOn, 3, 90, 0, 0}, 3303);
+    assert(c.view().editorTarget == 3 && std::string_view(c.view().parameter) == "CC#");
+    turn(c, InputKind::knob, 5, 1, 3304);
+    assert(c.view().screen == Screen::knob && c.view().editorTarget == 5);
+    press(c, Button::encoder, 3305);
+    turn(c, InputKind::encoder, 0, 2, 3306);
+    turn(c, InputKind::knob, 4, 1, 3307);
+    assert(c.view().editorTarget == 4 && c.view().editing);
+
+    button(c, Button::shift, true, 3400);
+    press(c, Button::octaveUp, 3400);
+    button(c, Button::shift, false, 3400);
+    turn(c, InputKind::encoder, 0, -2, 3401);
+    press(c, Button::encoder, 3402);
+    assert(c.view().screen == Screen::saveProtected && c.pendingSave() < 0);
+    c.advance(5402);
+    assert(c.view().screen == Screen::save && c.view().slot == 1);
+    turn(c, InputKind::encoder, 0, 3, 5410);
+    press(c, Button::encoder, 5411);
+    assert(c.selected() == 2 && c.view().screen == Screen::savePending && c.pendingSave() == 3);
+    assert(c.preset(3).knob(5).cc == 31 && std::string_view(c.preset(3).name()) == "USER1");
+    c.saveStarted(3);
+    assert(c.view().screen == Screen::saveDone);
+    c.advance(7411);
+    assert(c.view().screen == Screen::home && c.selected() == 2);
+    std::puts("Local UI targets, overlays, save notice, protection and source slot regression OK");
 }
 
 void globalEffects()
@@ -1269,8 +1390,8 @@ void arpKnob(unsigned index, bool held, bool decreasing, bool reverse)
         button(c, Button::arp, false, 0);
         button(c, Button::shift, false, 0);
     }
-    constexpr const char* labels[] = {"Enable", "Mode", "Div", "Oct", "Swing", "Mutate",
-        "Mut%", "Rnd%", "Clock", "Gate", "Freeze", "FrzCH#", "Latch"};
+    constexpr const char* labels[] = {"Enable", "MODE", "DIV", "OCT", "SWING", "Mutate",
+        "Mut%", "Rnd%", "Clock", "GATE", "Freeze", "FrzCh#", "LATCH"};
     constexpr unsigned startingField = 5;
     turn(c, InputKind::encoder, 0, startingField);
     const auto arpLamp = c.buttonLight(Button::arp);
@@ -1699,6 +1820,9 @@ int main(int argc, char** argv)
     if (command == "transport-controls") transportControls();
     if (command == "startup-lights") startupLights();
     if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));
+    if (command == "local-menu" && argc == 3) localMenu(argv[2]);
+    if (command == "preset-menus" && argc == 3) presetMenus(std::atoi(argv[2]));
+    if (command == "local-ui") localUi();
     if (command == "global-effects") globalEffects();
     if (command == "arp-knob" && argc == 6)
         arpKnob(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5]));

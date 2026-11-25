@@ -10,7 +10,8 @@ namespace mpk4::stock {
 
 using Byte = std::uint8_t;
 
-enum class Screen { home, load, save, program, pad, knob, global, arp, repeat, chord, scale, pattern };
+enum class Screen { home, load, save, program, pad, knob, global, arp, repeat, chord, scale, pattern,
+    savePending, saveDone, saveProtected, editProtected };
 
 struct Pattern {
     Byte saved = 0, mode = 0, division = 2, octaves = 0, swing = 0;
@@ -44,6 +45,21 @@ struct HostParameter {
     std::array<char, 9> name{}, value{};
 };
 
+struct LocalParameter {
+    enum class Kind : Byte { knobAbsolute, knobRelative, padNote, padProgram, padCc };
+    Kind kind = Kind::knobAbsolute;
+    Byte index = 0, number = 0, value = 0;
+    const char* knobName = nullptr;
+};
+
+struct MenuNeighbour {
+    const char* label = nullptr;
+    const char* choice = nullptr;
+    const char* unit = nullptr;
+    int value = 0;
+    bool above = false;
+};
+
 struct View {
     const char* name;
     const char* title;
@@ -58,6 +74,12 @@ struct View {
     std::uint32_t now;
     const std::array<HostLine, 5>* hostLines;
     const HostParameter* hostParameter;
+    const LocalParameter* localParameter;
+    const char* message;
+    const char* unit;
+    Screen screen;
+    int editorTarget;
+    MenuNeighbour neighbour;
 };
 
 struct GlobalSettings {
@@ -154,6 +176,7 @@ private:
         const Byte* value;
         int minimum, maximum, bias;
         const char* const* choices;
+        const char* unit = nullptr;
     };
 
     struct ButtonFeedback {
@@ -173,7 +196,6 @@ private:
     void loadPattern(unsigned index);
     Setting setting(Screen screen, unsigned field) const;
     unsigned settingCount() const;
-    bool editable() const;
 
     void send(unsigned cable, Byte status, int first = 0, int second = 0);
     void performance(Byte status, int first, int second = 0);
@@ -196,6 +218,7 @@ private:
     void shiftPad(unsigned index);
     void padDown(unsigned index, Byte velocity);
     void padUp(unsigned index);
+    void showPadParameter(unsigned index, const PadState& pad, Byte value);
     void padPressure(unsigned index, Byte pressure);
     void padGate(PadState& pad, bool on);
     void keyDown(unsigned index, Byte velocity);
@@ -255,6 +278,8 @@ private:
     std::array<ButtonFeedback, 24> hostButtons_{};
     std::array<Byte, 16> hostPadModes_{};
     std::uint32_t parameterExpires_ = 0;
+    std::uint32_t localParameterExpires_ = 0, screenExpires_ = 0;
+    LocalParameter localParameter_{};
     std::uint32_t octaveFlashStarted_ = 0, tapFlashStarted_ = 0;
     std::uint32_t arpFlashStarted_ = 0, repeatFlashStarted_ = 0;
     std::uint32_t screenActivity_ = 0, screenPing_ = 0;
@@ -295,7 +320,7 @@ private:
     Byte bank_ = 0, octave_ = 4, padMode_ = 0, keyCurve_ = 1, transpose_ = 0;
     Byte arp_ = 0, latch_ = 0, repeat_ = 0, full_ = 0, metronome_ = 0, extClock_ = 0;
     Byte arpDiv_ = 2, arpMode_ = 0, arpOct_ = 0, arpGate_ = 50, arpSwing_ = 50;
-    Byte repeatDiv_ = 2, repeatGate_ = 50;
+    Byte repeatDiv_ = 2;
     Byte chord_ = 0, chordMode_ = 0, inversion_ = 0;
     Byte scale_ = 0, scaleMode_ = 1, scaleRoot_ = 0, nonScale_ = 0;
     unsigned tempo_ = 120;

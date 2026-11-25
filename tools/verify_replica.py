@@ -368,6 +368,50 @@ def check_stock_daw_overlay(stock, pristine, image):
     print("Stock DAW parameter overlay updates centered white rows 1 and 2 for 3 seconds")
 
 
+def check_stock_local_overlay(stock, pristine, image):
+    screen, owner, request = (RAM + offset for offset in (0x105E0, 0x105AA, 0x105E3))
+    stack = RAM + 0x17600
+    payload = RAM + 0x10328
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x0801D27C, 0x0801D400, 0x0801D0AE, 0x0801D06E, 0x080149B4)]
+    try:
+        for claimed in (0, 1):
+            for knob in (False, True):
+                stock.mem_write(RAM, pristine)
+                preset = image[0x3D400:0x3D400 + 275]
+                stock.mem_write(RAM + 0xF900, preset)
+                stock.mem_write(RAM + 0x105B2, b"\x01")
+                stock.mem_write(owner, bytes((claimed,)))
+                stock.mem_write(screen, b"\x01")
+                stock.mem_write(request, b"\x00")
+                if knob:
+                    stock.reg_write(UC_ARM_REG_R3, 0)
+                    stock.mem_write(stack, struct.pack("<II", RAM + 0xF971, 0))
+                    call(stock, 0x08011994, 0, 24, 4)
+                else:
+                    stock.reg_write(UC_ARM_REG_R3, 37)
+                    stock.mem_write(stack, struct.pack("<II", 90, 1))
+                    call(stock, 0x08011800, 1, 0, 1)
+                assert stock.mem_read(request, 1)[0] == (0 if claimed else 2 if knob else 1)
+                if claimed:
+                    continue
+                if knob:
+                    assert bytes(stock.mem_read(payload, 4)) == bytes((0, 24, 4, 0))
+                else:
+                    assert bytes(stock.mem_read(payload, 5)) == bytes((1, 37, 90, 1, 0))
+                call(stock, 0x08011786)
+                assert struct.unpack("<Q", stock.mem_read(RAM + 0x340, 8))[0] == 150_000
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_write(RAM, pristine)
+    print("Stock local Pad and knob overlays wait three seconds and yield to an owned host display")
+
+
 def check_host_row_geometry(stock, pristine, image):
     fills = []
 
@@ -497,6 +541,7 @@ def check_controller(stock, image, exe):
     print(native("panel-smoke"))
     print(native("host-row-clear"))
     print(native("host-mixed-rows"))
+    print(native("local-ui"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))
     print(native("pattern-bank"))
@@ -542,6 +587,7 @@ def check_controller(stock, image, exe):
     check_stock_knob_output(stock, pristine, image)
     check_screen_heartbeat(stock, pristine, image, native)
     check_stock_daw_overlay(stock, pristine, image)
+    check_stock_local_overlay(stock, pristine, image)
     check_host_row_geometry(stock, pristine, image)
     check_pitch(stock, pristine, native)
     check_repeat_grid(stock, native)
@@ -877,7 +923,7 @@ def check_menu_controls(stock, pristine, image, native):
     bpm = RAM + 0x1054E
     values = {1: 0xFD15, 2: 0xFD16, 3: 0xFD17, 4: 0xFD18, 5: 0x584,
               8: 0x587, 9: 0x588, 12: 0x58B}
-    global_row = None
+    captured_rows = {}
 
     def put(address, value):
         stock.mem_write(address, bytes([value]))
@@ -889,18 +935,15 @@ def check_menu_controls(stock, pristine, image, native):
         machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
 
     def menu_row(machine, address, size, user):
-        nonlocal global_row
-        if get(screen) == 20:
-            block = machine.mem_read(machine.reg_read(UC_ARM_REG_R0), 0x1c)
-            assert block[7] == 14
-            row = get(field) - block[6]
-            assert row in (0, 1)
+        block = machine.mem_read(machine.reg_read(UC_ARM_REG_R0), 0x1c)
+        row = get(field) - block[6]
+        assert row in (0, 1)
 
-            def text(offset):
-                raw = machine.mem_read(word(block, offset + 4 * row), 8)
-                return raw.split(b"\0")[0].decode("ascii").strip()
+        def text(offset):
+            raw = machine.mem_read(word(block, offset + 4 * row), 8)
+            return raw.split(b"\0")[0].decode("ascii").strip()
 
-            global_row = text(8), text(16)
+        captured_rows[get(screen)] = block[7], text(8), text(16)
         skip(machine, address, size, user)
 
     def knob_event(machine, _address, _size, _user):
@@ -914,6 +957,7 @@ def check_menu_controls(stock, pristine, image, native):
         stock.mem_write(RAM, pristine)
         start = 0x3D000 + slot * 512
         stock.mem_write(current, image[start:start + 275])
+        stock.mem_write(RAM + 0xFD14, image[0x3A000:0x3A019])
         put(RAM + 0x105CC, slot)
         put(RAM + 0x105B2, 1)
         put(RAM + 0x105AA, 0)
@@ -940,22 +984,75 @@ def check_menu_controls(stock, pristine, image, native):
             expected = []
             for index in range(14):
                 assert get(field) == index and not get(edit)
-                label, initial = global_row
+                count, label, initial = captured_rows[20]
+                assert count == 14
                 call(stock, 0x0801F87A, 14)  # Encoder press
                 assert get(edit)
                 steps = 220 if index == 4 else 25
                 for _ in range(steps):
                     call(stock, 0x08022640, 0xFFFFFFFF)
-                minimum = global_row[1]
+                minimum = captured_rows[20][2]
                 for _ in range(steps):
                     call(stock, 0x08022640, 1)
-                maximum = global_row[1]
+                maximum = captured_rows[20][2]
                 call(stock, 0x0801F87A, 14)
                 assert not get(edit)
                 expected.append("|".join((label, initial, minimum, maximum)))
                 call(stock, 0x08022640, 1)
             assert get(field) == 13
             actual = native("global-menu", slot).splitlines()
+            assert actual == expected, (slot, actual, expected)
+
+        menus = (
+            ("arp", 15, 0x08012720, 0x08021C40, ()),
+            ("repeat", 17, 0x08012EEC, 0x08022224, ()),
+            ("chord", 18, 0x080124BC, 0x08022470, ()),
+            ("scale", 19, 0x080122FC, 0x08022318, ()),
+            ("pad", 22, 0x08013DC4, 0x08021800, (0,)),
+            ("knob", 23, 0x080140BC, 0x08021AD0, (4,)),
+        )
+        for name, page, open_menu, encoder, args in menus:
+            reset(2)
+            call(stock, open_menu, *args)
+            assert get(screen) == page
+            expected = []
+            for row in range(captured_rows[page][0]):
+                assert get(field) == row and not get(edit)
+                _, label, initial = captured_rows[page]
+                call(stock, 0x0801F87A, 14)
+                assert get(edit)
+                for _ in range(128):
+                    call(stock, encoder, 0xffffffff)
+                minimum = captured_rows[page][2]
+                for _ in range(128):
+                    call(stock, encoder, 1)
+                maximum = captured_rows[page][2]
+                call(stock, 0x0801F87A, 14)
+                expected.append("|".join((label, initial, minimum, maximum)))
+                call(stock, encoder, 1)
+            actual = native("local-menu", name).splitlines()
+            assert actual == expected, (name, actual, expected)
+
+        for slot in (0, 1, 2, 15):
+            expected = []
+            for key, encoder in ((12, 0x0802177E), (1, 0x080217B2), (0, None)):
+                reset(slot)
+                put(RAM + 0x1057A, 1)
+                call(stock, 0x0801F87A, key)
+                put(RAM + 0x1057A, 0)
+                if encoder is None:
+                    expected.append("protected" if get(screen) == 14 else "edit")
+                    continue
+                candidate = RAM + 0x105E6
+                limits = [get(candidate) + 1]
+                call(stock, 0x0801F87A, 9)  # Minus sends CC and leaves the menu selection alone.
+                assert get(candidate) + 1 == limits[0]
+                for direction in (1, 0xffffffff, 1):
+                    for _ in range(20):
+                        call(stock, encoder, direction)
+                    limits.append(get(candidate) + 1)
+                expected.append(" ".join(map(str, limits)))
+            actual = native("preset-menus", slot).splitlines()
             assert actual == expected, (slot, actual, expected)
 
         for held in (0, 1):
@@ -991,6 +1088,7 @@ def check_menu_controls(stock, pristine, image, native):
             stock.hook_del(hook)
         stock.mem_write(RAM, pristine)
     print("14 Global rows and bounds in 4 profiles plus 64 Arp knob traces match v1.43")
+    print("35 rows across six local menus and 12 Load, Save and Program Edit entry traces match v1.43")
 
 
 def main():

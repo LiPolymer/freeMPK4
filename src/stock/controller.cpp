@@ -161,6 +161,7 @@ void Controller::setUsb(bool online)
     hostStates_.fill(HostState::unknown);
     if (!online) hostAutoSelectPending_ = true;
     parameterExpires_ = now_;
+    localParameterExpires_ = now_;
     if (!online && extClock_) resetClock();
 }
 
@@ -249,17 +250,16 @@ void Controller::activateProgram(const Program& program)
     show(Screen::home);
 }
 
-bool Controller::editable() const { return selected_ >= 2 && selected_ < 15; }
-
 void Controller::save(unsigned index)
 {
-    if (index < 2 || index >= 15) return;
-    auto& saved = presets_[index];
-    const auto old = saved;
-    saved = current_;
-    std::copy_n(old.bytes.begin(), 16, saved.bytes.begin());
+    const auto& target = index == selected_ ? current_ : presets_[index];
+    if (target.bytes[0x18]) {
+        show(Screen::saveProtected);
+        return;
+    }
+    presets_[index] = current_;
     dirtyPresets_ |= static_cast<std::uint16_t>(1u << index);
-    load(index);
+    show(Screen::savePending);
 }
 
 int Controller::pendingSave() const
@@ -268,7 +268,11 @@ int Controller::pendingSave() const
     return -1;
 }
 
-void Controller::saveStarted(unsigned index) { dirtyPresets_ &= static_cast<std::uint16_t>(~(1u << index)); }
+void Controller::saveStarted(unsigned index)
+{
+    dirtyPresets_ &= static_cast<std::uint16_t>(~(1u << index));
+    if (screen_ == Screen::savePending && index == candidate_) show(Screen::saveDone);
+}
 
 Controller::Notes Controller::mappedNotes(unsigned index, Byte velocity) const
 {
@@ -480,6 +484,11 @@ void Controller::padDown(unsigned index, Byte velocity)
 {
     auto& pad = pads_[index];
     if (pad.held || pad.shiftRoutes) return;
+    if (screen_ == Screen::program || screen_ == Screen::pad || screen_ == Screen::knob) {
+        target_ = bank_ * 8 + index;
+        if (screen_ != Screen::pad) show(Screen::pad);
+        return;
+    }
     if (shift_) { shiftPad(index); return; }
     if (screen_ == Screen::pattern) {
         const auto slot = bank_ * 8 + index;
@@ -494,20 +503,32 @@ void Controller::padDown(unsigned index, Byte velocity)
         } else step ^= pattern_.view == 1 ? stepSustain : stepRatchet;
         return;
     }
-    if (screen_ == Screen::program || screen_ == Screen::pad) {
-        target_ = bank_ * 8 + index;
-        show(Screen::pad);
+    pad.held = true;
+    if (pad.playing && pad.toggled) {
+        padGate(pad, false);
+        showPadParameter(index, pad, 0);
         return;
     }
-    pad.held = true;
-    if (pad.playing && pad.toggled) { padGate(pad, false); return; }
     pad.config = current_.pad(bank_ * 8 + index);
     pad.channel = channel(current_.bytes[0x11]);
     pad.velocity = full_ ? 127 : velocity;
     pad.mode = current_.bytes[0x111] == 1 ? 0 : padMode_;
     pad.routes = padRoutes();
     pad.toggled = current_.bytes[0x17] != 0 && pad.mode != 1;
-    if (!repeat_ || pad.mode != 0) padGate(pad, true);
+    if (!repeat_ || pad.mode != 0) {
+        padGate(pad, true);
+        showPadParameter(index, pad, pad.velocity);
+    }
+}
+
+void Controller::showPadParameter(unsigned index, const PadState& pad, Byte value)
+{
+    if (screen_ != Screen::home || screenOwner_) return;
+    using Kind = LocalParameter::Kind;
+    constexpr Kind modes[] = {Kind::padNote, Kind::padProgram, Kind::padCc};
+    const auto number = pad.mode == 0 ? pad.config.note : pad.mode == 1 ? pad.config.program : pad.config.cc;
+    localParameter_ = {modes[pad.mode], static_cast<Byte>(bank_ * 8 + index), static_cast<Byte>(number), value};
+    localParameterExpires_ = now_ + 3000;
 }
 
 void Controller::padUp(unsigned index)
@@ -519,6 +540,7 @@ void Controller::padUp(unsigned index)
         return;
     }
     pad.held = false;
+    if (pad.playing && !pad.toggled && pad.mode != 1) showPadParameter(index, pad, 0);
     if (!pad.toggled || repeat_) padGate(pad, false);
 }
 
@@ -579,9 +601,9 @@ void Controller::knob(unsigned index, int delta)
         adjustArpKnob(index, delta);
         return;
     }
-    if (screen_ == Screen::program || screen_ == Screen::knob) {
+    if (screen_ == Screen::program || screen_ == Screen::pad || screen_ == Screen::knob) {
         target_ = index;
-        show(Screen::knob);
+        if (screen_ != Screen::knob) show(Screen::knob);
         return;
     }
     const auto config = current_.knob(index);
@@ -598,6 +620,13 @@ void Controller::knob(unsigned index, int delta)
     if (route >= 1 && route <= 3) send(route, 0xb0, config.cc, data);
     lastKnob_ = index;
     parameterExpires_ = now_ + (selected_ == 0 ? 3000 : 1500);
+    if (screen_ == Screen::home && !screenOwner_) {
+        using Kind = LocalParameter::Kind;
+        const auto kind = config.mode == 1 ? Kind::knobRelative : Kind::knobAbsolute;
+        const auto* name = reinterpret_cast<const char*>(current_.bytes.data() + Program::knobOffset(index) + 4);
+        localParameter_ = {kind, static_cast<Byte>(index), static_cast<Byte>(config.cc), static_cast<Byte>(data), name};
+        localParameterExpires_ = now_ + 3000;
+    }
 }
 
 void Controller::setKnobMode(Byte mode)
@@ -738,7 +767,8 @@ void Controller::button(unsigned index, bool down)
     case B::octaveDown:
     case B::octaveUp:
         if (shift_) {
-            if (editable()) show(key == B::octaveDown ? Screen::program : Screen::save);
+            if (key == B::octaveUp) show(Screen::save);
+            else show(current_.bytes[0x18] ? Screen::editProtected : Screen::program);
         } else {
             changeOctave(heldButtons_[0] && heldButtons_[1] ? 4 - octave_ : key == B::octaveDown ? -1 : 1);
             reply(pluginPort, 0x3b, &octave_, 1);
@@ -777,8 +807,6 @@ void Controller::button(unsigned index, bool down)
         else load(selected_ == 1 || selected_ == 15 ? 0 : pluginProgram());
         break;
     case B::encoder: enter(); break;
-    case B::minus: adjust(-1); break;
-    case B::plus: adjust(1); break;
     case B::loop:
         if (loopShortcut_) show(Screen::global);
         break;
@@ -830,8 +858,11 @@ void Controller::show(Screen screen)
     arpKnobTravel_ = 0;
     field_ = 0;
     editing_ = false;
+    localParameterExpires_ = now_;
+    if (screen == Screen::saveDone || screen == Screen::saveProtected || screen == Screen::editProtected)
+        screenExpires_ = now_ + 2000;
     if (screen == Screen::load || screen == Screen::save)
-        candidate_ = editable() ? selected_ : 2;
+        candidate_ = selected_;
     if (screen == Screen::pattern) patternSave_ = 0;
 }
 
@@ -840,10 +871,10 @@ unsigned Controller::settingCount() const
     switch (screen_) {
     case Screen::global: return globalFieldCount;
     case Screen::arp: return arpFieldCount;
-    case Screen::repeat: return 3;
-    case Screen::chord: return 5;
+    case Screen::repeat: return 2;
+    case Screen::chord: return 6;
     case Screen::scale: return 4;
-    case Screen::pad: return 5;
+    case Screen::pad: return 6;
     case Screen::knob: return 4;
     case Screen::pattern: return 7;
     default: return 0;
@@ -870,20 +901,19 @@ Controller::Setting Controller::setting(Screen screen, unsigned field) const
     }
     case Screen::arp: {
         const Setting options[] = {
-            {"Enable", &arp_, 0, 1, 0, onOff}, {"Mode", &arpMode_, 0, 6, 0, arpModes},
-            {"Div", &arpDiv_, 0, 7, 0, divisionNames}, {"Oct", &arpOct_, 0, 3, 1, nullptr},
-            {"Swing", &arpSwing_, 50, 75, 0, nullptr}, {"Mutate", &arpMutate_, 0, 1, 0, onOff},
-            {"Mut%", &mutatePercent_, 0, 99, 0, nullptr}, {"Rnd%", &randomPercent_, 1, 99, 0, nullptr},
-            {"Clock", &extClock_, 0, 1, 0, syncModes}, {"Gate", &arpGate_, 10, 99, 0, nullptr},
-            {"Freeze", &freeze_, 0, 1, 0, onOff}, {"FrzCH#", &freezeChannel_, 1, 15, 1, nullptr},
-            {"Latch", &latch_, 0, 1, 0, onOff},
+            {"Enable", &arp_, 0, 1, 0, onOff}, {"MODE", &arpMode_, 0, 6, 0, arpModes},
+            {"DIV", &arpDiv_, 0, 7, 0, divisionNames}, {"OCT", &arpOct_, 0, 3, 1, nullptr},
+            {"SWING", &arpSwing_, 50, 75, 0, nullptr, "%"}, {"Mutate", &arpMutate_, 0, 1, 0, onOff},
+            {"Mut%", &mutatePercent_, 0, 99, 0, nullptr, "%"}, {"Rnd%", &randomPercent_, 1, 99, 0, nullptr, "%"},
+            {"Clock", &extClock_, 0, 1, 0, syncModes}, {"GATE", &arpGate_, 10, 99, 0, nullptr, "%"},
+            {"Freeze", &freeze_, 0, 1, 0, onOff}, {"FrzCh#", &freezeChannel_, 0, 15, 1, nullptr},
+            {"LATCH", &latch_, 0, 1, 0, onOff},
         };
         return options[field];
     }
     case Screen::repeat: {
         const Setting options[] = {
-            {"Enable", &repeat_, 0, 1, 0, onOff}, {"Div", &repeatDiv_, 0, 7, 0, divisionNames},
-            {"Gate", &repeatGate_, 1, 99, 0, nullptr},
+            {"Enable", &repeat_, 0, 1, 0, onOff}, {"DIV", &repeatDiv_, 0, 7, 0, divisionNames},
         };
         return options[field];
     }
@@ -891,7 +921,7 @@ Controller::Setting Controller::setting(Screen screen, unsigned field) const
         const Setting options[] = {
             {"Mode", &chord_, 0, 1, 0, onOff}, {"Type", &chordMode_, 0, 5, 0, chordModes},
             {"Key", &scaleRoot_, 0, 11, 0, roots}, {"Scale", &scaleMode_, 0, 18, 0, scaleNames},
-            {"Invert", &inversion_, 0, 3, 0, inversions},
+            {"Inv", &inversion_, 0, 3, 0, inversions}, {"Non-S", &nonScale_, 0, 1, 0, nonScaleModes},
         };
         return options[field];
     }
@@ -903,9 +933,10 @@ Controller::Setting Controller::setting(Screen screen, unsigned field) const
         return options[field];
     }
     case Screen::pad: {
-        constexpr const char* names[] = {"Note#", "CC#", "PC#", "Off C", "On C"};
-        constexpr unsigned offsets[] = {0, 1, 2, Program::padOffColourOffset, Program::padOnColourOffset};
-        return {names[field], &p[Program::padOffset(target_) + offsets[field]], 0, 127, 0, nullptr};
+        if (field == 0) return {"MidiCh", &p[0x11], 0, 15, 1, nullptr};
+        constexpr const char* names[] = {"Note#", "PC#", "CC#", "Off C", "On C"};
+        constexpr unsigned offsets[] = {0, 2, 1, Program::padOffColourOffset, Program::padOnColourOffset};
+        return {names[field - 1], &p[Program::padOffset(target_) + offsets[field - 1]], 0, 127, 0, nullptr};
     }
     case Screen::knob: {
         constexpr const char* names[] = {"CC#", "LoVal", "HiVal", "Mode"};
@@ -937,7 +968,8 @@ void Controller::adjust(int delta)
     if (arpHeld_ && screen_ == Screen::arp) arpHoldUsed_ = true;
     if (repeatHeld_ && screen_ == Screen::repeat) repeatHoldUsed_ = true;
     if (screen_ == Screen::load || screen_ == Screen::save) {
-        candidate_ = static_cast<unsigned>(std::clamp(static_cast<int>(candidate_) + delta, 2, 14));
+        const int limit = screen_ == Screen::save || candidate_ == 15 ? 15 : 14;
+        candidate_ = static_cast<unsigned>(std::clamp(static_cast<int>(candidate_) + delta, 0, limit));
         return;
     }
     const auto count = settingCount();
@@ -1048,14 +1080,21 @@ void Controller::hideHostDisplay(unsigned profile)
 View Controller::view() const
 {
     constexpr const char* titles[] = {"", "Load Program", "Save To", "Program Edit", "Pad Edit", "Knob Edit",
-        "Global", "Arp Setup", "Note Repeat", "Chord Setup", "Scale Setup", "Pattern Edit"};
+        "Global", "Arp Setup", "Note Repeat", "Chord Setup", "Scale Setup", "Pattern Edit",
+        "Save Program", "Save Program", "Save Program", "Program Edit"};
     const auto options = settingCount();
     const auto s = options ? setting(screen_, field_) : Setting{};
-    const char* previous = options && field_ ? setting(screen_, field_ - 1).label : nullptr;
-    const char* next = field_ + 1 < options ? setting(screen_, field_ + 1).label : nullptr;
+    const auto previous = options && field_ ? setting(screen_, field_ - 1) : Setting{};
+    const auto next = field_ + 1 < options ? setting(screen_, field_ + 1) : Setting{};
     const auto value = options ? settingValue(s.value, s.minimum, tempo_) : 0;
-    const char* choice = s.choices ? s.choices[std::clamp(value, s.minimum, s.maximum)] : nullptr;
-    if (s.value == &patternSave_) choice = patternSave_ ? "Yes" : "No";
+    const auto choiceText = [this](const Setting& item, int raw) -> const char* {
+        if (item.value == &patternSave_) return patternSave_ ? "Yes" : "No";
+        return item.choices ? item.choices[std::clamp(raw, item.minimum, item.maximum)] : nullptr;
+    };
+    const auto adjacent = next.label ? next : previous;
+    const auto adjacentValue = adjacent.label ? settingValue(adjacent.value, adjacent.minimum, tempo_) : 0;
+    const MenuNeighbour neighbour{adjacent.label, choiceText(adjacent, adjacentValue), adjacent.unit,
+                                  adjacentValue + adjacent.bias, !next.label};
     const bool selecting = screen_ == Screen::save || screen_ == Screen::load;
     const char* name = selecting ? presets_[candidate_].name() : current_.name();
     const char* hostText = nullptr;
@@ -1078,10 +1117,26 @@ View Controller::view() const
                 hostNameVisible_[profile] && hostNames_[profile][0]) name = hostNames_[profile].data();
         }
     }
+    const LocalParameter* localParameter = nullptr;
+    if (screen_ == Screen::home && !screenOwner_ && static_cast<std::int32_t>(localParameterExpires_ - now_) > 0)
+        localParameter = &localParameter_;
+    const char* message = nullptr;
+    switch (screen_) {
+    case Screen::load: message = "Press to load"; break;
+    case Screen::save: message = "Press to save"; break;
+    case Screen::program: message = "Select a pad or knob"; break;
+    case Screen::savePending: message = "Saving..."; break;
+    case Screen::saveDone: message = "Preset saved"; break;
+    case Screen::saveProtected:
+    case Screen::editProtected: message = "Preset is protected"; break;
+    default: break;
+    }
     return {name, titles[static_cast<unsigned>(screen_)],
-            s.label, choice, hostText, previous, next, value + s.bias, octave_ - 4, bank_, static_cast<int>(tempo_),
+            s.label, choiceText(s, value), hostText, previous.label, next.label, value + s.bias, octave_ - 4,
+            bank_, static_cast<int>(tempo_),
             static_cast<int>((selecting ? candidate_ : selected_) + 1),
-            editing_, extClock_ != 0, sustain_, now_, hostLines, hostParameter};
+            editing_, extClock_ != 0, sustain_, now_, hostLines, hostParameter,
+            localParameter, message, s.unit, screen_, static_cast<int>(target_), neighbour};
 }
 
 std::uint32_t Controller::padRgb(unsigned index) const
@@ -1517,7 +1572,7 @@ void Controller::clockPulse()
                 pad.routes = padRoutes();
                 padGate(pad, true);
             }
-            else if (repeatPulse_ >= std::max(1u, repeatInterval_ * repeatGate_ / 100)) padGate(pad, false);
+            else if (repeatPulse_ >= std::max(1u, repeatInterval_ / 2)) padGate(pad, false);
         }
         repeatPulse_ = (repeatPulse_ + 1) % repeatInterval_;
     }
@@ -1538,6 +1593,10 @@ void Controller::advance(std::uint32_t now, std::uint32_t ticks)
 {
     now_ = now;
     clockTime_ = ticks;
+    if (static_cast<std::int32_t>(now_ - screenExpires_) >= 0) {
+        if (screen_ == Screen::saveProtected) screen_ = Screen::save;
+        else if (screen_ == Screen::saveDone || screen_ == Screen::editProtected) show(Screen::home);
+    }
     const auto profile = hostProfile();
     if (usbOnline_ && screenOwner_ && screenOwner_ == profile + 1) {
         const auto cable = selected_ == 15 ? 3u : selected_ + 1;
