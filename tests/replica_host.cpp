@@ -948,7 +948,7 @@ void hostMixedRows()
         const auto pageFooter = frame;
         assert(pageFooter != blankFooter);
 
-        const std::vector<Byte> previous{2, 2, 'P', 'R', 'E', 'V', 'I', 'O', 'U', 'S', ' ', 'P', 'A', 'G', 'E'};
+        const std::vector<Byte> previous{2, 2, 'P', 'r', 'e', 'v', 'i', 'o', 'u', 's', ' ', 'p', 'a', 'g', 'e'};
         for (const bool clearOnly : {false, true}) {
             hostCommand(c, cable, 0x10, previous);
             drawPanel(c.view());

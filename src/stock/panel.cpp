@@ -9,112 +9,41 @@
 namespace mpk4::stock {
 namespace {
 
-// Five-column glyphs, low bit at the top.
-constexpr Byte letters[][5] = {
-    {0x7e,0x11,0x11,0x11,0x7e}, {0x7f,0x49,0x49,0x49,0x36}, {0x3e,0x41,0x41,0x41,0x22},
-    {0x7f,0x41,0x41,0x22,0x1c}, {0x7f,0x49,0x49,0x49,0x41}, {0x7f,0x09,0x09,0x09,0x01},
-    {0x3e,0x41,0x49,0x49,0x7a}, {0x7f,0x08,0x08,0x08,0x7f}, {0x41,0x41,0x7f,0x41,0x41},
-    {0x20,0x40,0x41,0x3f,0x01}, {0x7f,0x08,0x14,0x22,0x41}, {0x7f,0x40,0x40,0x40,0x40},
-    {0x7f,0x02,0x04,0x02,0x7f}, {0x7f,0x06,0x08,0x30,0x7f}, {0x3e,0x41,0x41,0x41,0x3e},
-    {0x7f,0x09,0x09,0x09,0x06}, {0x3e,0x41,0x51,0x21,0x5e}, {0x7f,0x09,0x19,0x29,0x46},
-    {0x26,0x49,0x49,0x49,0x32}, {0x01,0x01,0x7f,0x01,0x01}, {0x3f,0x40,0x40,0x40,0x3f},
-    {0x1f,0x20,0x40,0x20,0x1f}, {0x3f,0x40,0x3c,0x40,0x3f}, {0x63,0x14,0x08,0x14,0x63},
-    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43},
-};
-constexpr Byte digits[][5] = {
-    {0x3e,0x51,0x49,0x45,0x3e}, {0,0x42,0x7f,0x40,0}, {0x62,0x51,0x49,0x49,0x46},
-    {0x22,0x41,0x49,0x49,0x36}, {0x18,0x14,0x12,0x7f,0x10}, {0x27,0x45,0x45,0x45,0x39},
-    {0x3e,0x49,0x49,0x49,0x32}, {0x01,0x71,0x09,0x05,0x03}, {0x36,0x49,0x49,0x49,0x36},
-    {0x26,0x49,0x49,0x49,0x3e},
-};
-constexpr Byte lowercase[][5] = {
-    {0x20,0x54,0x54,0x54,0x78}, {0x7f,0x48,0x44,0x44,0x38}, {0x38,0x44,0x44,0x44,0x28},
-    {0x38,0x44,0x44,0x48,0x7f}, {0x38,0x54,0x54,0x54,0x18}, {0x08,0x7e,0x09,0x01,0x02},
-    {0x0c,0x52,0x52,0x52,0x3e}, {0x7f,0x08,0x04,0x04,0x78}, {0,0x44,0x7d,0x40,0},
-    {0x20,0x40,0x44,0x3d,0}, {0x7f,0x10,0x28,0x44,0}, {0,0x41,0x7f,0x40,0},
-    {0x7c,0x04,0x38,0x04,0x78}, {0x7c,0x08,0x04,0x04,0x78}, {0x38,0x44,0x44,0x44,0x38},
-    {0x7e,0x14,0x12,0x12,0x0c}, {0x0c,0x12,0x12,0x14,0x7e}, {0x7c,0x08,0x04,0x04,0x08},
-    {0x48,0x54,0x54,0x54,0x24}, {0x04,0x3f,0x44,0x40,0x20}, {0x3c,0x40,0x40,0x20,0x7c},
-    {0x1c,0x20,0x40,0x20,0x1c}, {0x3c,0x40,0x30,0x40,0x3c}, {0x44,0x28,0x10,0x28,0x44},
-    {0x0e,0x50,0x50,0x50,0x3e}, {0x44,0x64,0x54,0x4c,0x44},
-};
-constexpr Byte symbols[][5] = {
-    {0,0,0,0,0},              // Space
-    {0,0,0x5f,0,0},           // !
-    {0,0x07,0,0x07,0},        // "
-    {0x14,0x7f,0x14,0x7f,0x14}, // #
-    {0x24,0x2a,0x7f,0x2a,0x12}, // $
-    {0x63,0x13,8,0x64,0x63}, // %
-    {0x36,0x49,0x55,0x22,0x50}, // &
-    {0,0,0x06,0x01,0},        // '
-    {0,0x1c,0x22,0x41,0},    // (
-    {0,0x41,0x22,0x1c,0},    // )
-    {0x14,0x08,0x3e,0x08,0x14}, // *
-    {8,8,0x3e,8,8},          // +
-    {0,0x40,0x30,0,0},       // ,
-    {8,8,8,8,8},             // -
-    {0,0x60,0x60,0,0},       // .
-    {0x20,0x10,8,4,2},       // /
-};
-constexpr Byte signs[][5] = {
-    {0,0,0x36,0,0},           // :
-    {0,0x40,0x36,0,0},       // ;
-    {0x08,0x14,0x22,0x41,0}, // <
-    {0x14,0x14,0x14,0x14,0x14}, // =
-    {0,0x41,0x22,0x14,0x08}, // >
-    {0x02,0x01,0x59,0x09,0x06}, // ?
-    {0x3e,0x41,0x5d,0x55,0x1e}, // @
-};
-constexpr Byte brackets[][5] = {
-    {0,0x7f,0x41,0x41,0},    // [
-    {2,4,8,0x10,0x20},       // Backslash
-    {0,0x41,0x41,0x7f,0},    // ]
-    {4,2,1,2,4},             // ^
-    {0x40,0x40,0x40,0x40,0x40}, // _
-    {0,1,2,0,0},             // Grave accent
-};
-constexpr Byte braces[][5] = {
-    {0x08,0x36,0x41,0x41,0}, // {
-    {0,0,0x7f,0,0},           // |
-    {0,0x41,0x41,0x36,0x08}, // }
-    {0x10,0x08,0x18,0x10,0x08}, // ~
-};
-
-const Byte* glyph(unsigned char c)
+const panelFont::Glyph& glyph(unsigned char character)
 {
-    if (c < ' ' || c > '~') return symbols[0];
-    if (c <= '/') return symbols[c - ' '];
-    if (c <= '9') return digits[c - '0'];
-    if (c <= '@') return signs[c - ':'];
-    if (c <= 'Z') return letters[c - 'A'];
-    if (c <= '`') return brackets[c - '['];
-    if (c <= 'z') return lowercase[c - 'a'];
-    return braces[c - '{'];
+    return panelFont::ascii[character >= ' ' && character <= '~' ? character - ' ' : 0];
 }
 
-bool blankGlyph(unsigned char character)
+int glyphAdvance(unsigned char character, const panelFont::Glyph& bitmap, bool compactSpaces)
 {
-    return character <= ' ' || character > '~';
+    const bool blank = character <= ' ' || character > '~';
+    return compactSpaces && blank ? (bitmap.advance + 1) / 2 : bitmap.advance;
 }
 
-int textWidth(const char* label, int count, int scale, bool compactSpaces)
+int textWidth(const char* line, int count, int scale, bool compactSpaces)
 {
-    const int spaces = compactSpaces ? std::count_if(label, label + count, blankGlyph) : 0;
-    return (6 * count - 3 * spaces) * scale;
+    int width = 0;
+    for (int i = 0; i < count; ++i)
+        width += glyphAdvance(line[i], glyph(line[i]), compactSpaces);
+    return width * scale;
 }
 
-void text(Display::Canvas& canvas, int x, int y, int scale, Rgb565 colour, const char* label, int limit = 30,
+void text(Display::Canvas& canvas, int x, int y, int scale, Rgb565 colour, const char* line, int limit = 30,
           bool compactSpaces = false)
 {
-    for (int i = 0; i < limit && label[i] && x < Display::width; ++i) {
-        if (x + 5 * scale > 0) {
-            const auto* pixels = glyph(label[i]);
-            for (int col = 0; col < 5; ++col)
-                for (int row = 0; row < 7; ++row)
-                    if ((pixels[col] >> row) & 1)
-                        canvas.fillRect(x + col * scale, y + row * scale, scale, scale, colour);
+    for (int i = 0; i < limit && line[i] && x < Display::width; ++i) {
+        const auto& bitmap = glyph(line[i]);
+        if (x + (bitmap.x + bitmap.width) * scale > 0) {
+            for (int row = 0; row < bitmap.height; ++row) {
+                const auto pixels = panelFont::bitmaps[bitmap.offset + row];
+                for (int column = 0; column < bitmap.width; ++column) {
+                    if (pixels & (0x80 >> column))
+                        canvas.fillRect(x + (bitmap.x + column) * scale, y + (bitmap.y + row) * scale,
+                                        scale, scale, colour);
+                }
+            }
         }
-        x += (compactSpaces && blankGlyph(label[i]) ? 3 : 6) * scale;
+        x += glyphAdvance(line[i], bitmap, compactSpaces) * scale;
     }
 }
 
@@ -137,15 +66,15 @@ void centeredRow(Display::Canvas& canvas, int y, Rgb565 colour, const char* line
 {
     const int count = std::strlen(line);
     const int scale = textWidth(line, count, 2, true) <= Display::width - 12 ? 2 : 1;
-    const int width = textWidth(line, count, scale, true) - scale;
-    text(canvas, (Display::width - width) / 2, y + (rowHeight - 7 * scale) / 2, scale,
+    const int width = textWidth(line, count, scale, true);
+    text(canvas, (Display::width - width) / 2, y + (rowHeight - panelFont::height * scale) / 2, scale,
          colour, line, count, true);
 }
 
 void leftAlignedRow(Display::Canvas& canvas, int y, Rgb565 colour, const char* line, int count)
 {
     const int scale = textWidth(line, count, 2, true) <= Display::width - 12 ? 2 : 1;
-    text(canvas, 7, y + (rowHeight - 7 * scale) / 2, scale, colour, line, count, true);
+    text(canvas, 7, y + (rowHeight - panelFont::height * scale) / 2, scale, colour, line, count, true);
 }
 
 int nameLength(const char* name)
@@ -159,7 +88,7 @@ void drawPresetBand(Display::Canvas& canvas, int y, const View& view)
 {
     constexpr int nameLeft = 44, nameRight = Display::width - 6, scale = 2;
     const int count = nameLength(view.name);
-    const int width = textWidth(view.name, count, scale, true) - scale;
+    const int width = textWidth(view.name, count, scale, true);
     const int overflow = std::max(0, width - (nameRight - nameLeft));
     unsigned offset = 0;
     if (overflow) {
@@ -168,15 +97,17 @@ void drawPresetBand(Display::Canvas& canvas, int y, const View& view)
         if (elapsed >= pause) offset = std::min<unsigned>((elapsed - pause) / step + 1, overflow);
     }
 
+    const int top = y + (rowHeight - panelFont::height * scale) / 2;
     canvas.fillRect(0, y, Display::width, rowHeight, titleBand);
-    text(canvas, nameLeft - static_cast<int>(offset), y + 5, scale, foreground, view.name, count, true);
+    text(canvas, nameLeft - static_cast<int>(offset), top, scale, foreground, view.name, count, true);
     // Cover the marquee margins before drawing the fixed slot badge.
     canvas.fillRect(0, y, nameLeft, rowHeight, titleBand);
     canvas.fillRect(nameRight, y, Display::width - nameRight, rowHeight, titleBand);
     char slot[12];
     std::snprintf(slot, sizeof slot, "%02d", view.slot);
     canvas.fillRect(6, y + 4, 31, 16, slotBadge);
-    text(canvas, 10, y + 5, scale, foreground, slot);
+    const int slotWidth = textWidth(slot, 2, scale, false);
+    text(canvas, 6 + (31 - slotWidth) / 2, top, scale, foreground, slot);
 }
 
 void drawHome(Display::Canvas& canvas, const View& view)
@@ -187,8 +118,8 @@ void drawHome(Display::Canvas& canvas, const View& view)
     else std::snprintf(tempo, sizeof tempo, "BPM  %d", view.tempo);
     const int count = std::strlen(tempo);
     constexpr int scale = 2;
-    const int width = textWidth(tempo, count, scale, true) - scale;
-    text(canvas, Display::width - 6 - width, rowHeight + 5, scale, label, tempo, count, true);
+    const int width = textWidth(tempo, count, scale, true);
+    text(canvas, Display::width - 6 - width, rowHeight + (rowHeight - panelFont::height * scale) / 2, scale, label, tempo, count, true);
 }
 
 void drawLocalParameter(Display::Canvas& canvas, const View& view)
@@ -215,7 +146,7 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
     } else count = std::snprintf(control, sizeof control, "PAD-%u", 1u + parameter.index);
     drawPresetBand(canvas, 0, view);
     leftAlignedRow(canvas, rowHeight, label, name, count);
-    constexpr int valueY = 2 * rowHeight + 5;
+    constexpr int valueY = 2 * rowHeight + (rowHeight - panelFont::height * 2) / 2;
     if (parameter.kind == Kind::knobRelative) {
         text(canvas, 7, valueY, 2, foreground, parameter.value >= 64 ? "DEC" : "INC");
     } else if (parameter.kind == Kind::padProgram) {
@@ -223,15 +154,15 @@ void drawLocalParameter(Display::Canvas& canvas, const View& view)
     } else {
         std::snprintf(value, sizeof value, "%0*u", pitch ? 5 : 3, unsigned(parameter.value));
         text(canvas, 7, valueY, 2, foreground, value);
-        constexpr int barX = 81, barWidth = Display::width - 7 - barX;
-        canvas.fillRect(barX, valueY + 3, barWidth, 8, titleBand);
+        constexpr int barX = 81, barY = 2 * rowHeight + 8, barWidth = Display::width - 7 - barX;
+        canvas.fillRect(barX, barY, barWidth, 8, titleBand);
         if (pitch) {
             constexpr int center = barX + barWidth / 2;
             const int bend = static_cast<int>(parameter.value) - 8192;
             const int length = bend * (barWidth / 2) / (bend < 0 ? 8192 : 8191);
-            canvas.fillRect(center + std::min(0, length), valueY + 3, std::abs(length), 8, accent);
-            canvas.fillRect(center, valueY + 3, 1, 8, label);
-        } else canvas.fillRect(barX, valueY + 3, barWidth * parameter.value / 127, 8, accent);
+            canvas.fillRect(center + std::min(0, length), barY, std::abs(length), 8, accent);
+            canvas.fillRect(center, barY, 1, 8, label);
+        } else canvas.fillRect(barX, barY, barWidth * parameter.value / 127, 8, accent);
     }
 }
 
@@ -258,12 +189,12 @@ void drawMenuRows(Display::Canvas& canvas, const View& view)
         }
         const int nameCount = std::strlen(name);
         const int nameScale = textWidth(name, nameCount, 2, true) <= split - 7 ? 2 : 1;
-        const int nameWidth = textWidth(name, nameCount, nameScale, true) - nameScale;
-        text(canvas, split - 5 - nameWidth, y + (rowHeight - 7 * nameScale) / 2,
+        const int nameWidth = textWidth(name, nameCount, nameScale, true);
+        text(canvas, split - 5 - nameWidth, y + (rowHeight - panelFont::height * nameScale) / 2,
              nameScale, labelFocus ? foreground : menuInk, name, nameCount, true);
         const int valueCount = std::strlen(choice);
-        const int valueScale = textWidth(choice, valueCount, 2, true) - 2 <= railX - valueX - 2 ? 2 : 1;
-        text(canvas, valueX, y + (rowHeight - 7 * valueScale) / 2,
+        const int valueScale = textWidth(choice, valueCount, 2, true) <= railX - valueX - 1 ? 2 : 1;
+        text(canvas, valueX, y + (rowHeight - panelFont::height * valueScale) / 2,
              valueScale, valueFocus ? foreground : menuInk, choice, valueCount, true);
     };
     const auto& neighbour = view.neighbour;
@@ -363,7 +294,7 @@ void drawPanel(const View& view)
             for (int i = 0; i < 2; ++i) {
                 const auto count = static_cast<int>(std::strlen(lines[i]));
                 const int width = textWidth(lines[i], count, scale, true);
-                const int y = (i + 1) * rowHeight + (rowHeight - 7 * scale) / 2;
+                const int y = (i + 1) * rowHeight + (rowHeight - panelFont::height * scale) / 2;
                 text(canvas, (Display::width - width) / 2, y, scale, 0xffff, lines[i], count, true);
             }
         }

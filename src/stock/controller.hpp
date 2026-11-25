@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mpk4/bsp.hpp"
+#include "panel_font.hpp"
 #include "program.hpp"
 
 #include <cstddef>
@@ -37,7 +38,7 @@ struct HostLine {
 
     int scale() const { return font >= 2 ? 2 : 1; }
     int height() const { return font >= 2 ? 24 : 16; }
-    int textHeight() const { return 7 * scale(); }
+    int textHeight() const { return panelFont::height * scale(); }
     int textTop(int row) const { return row * height() + (height() - textHeight()) / 2; }
 };
 
