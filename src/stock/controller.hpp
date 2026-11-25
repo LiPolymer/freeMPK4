@@ -31,6 +31,7 @@ struct HostLine {
     std::array<char, 33> text{};
     Rgb565 foreground = 0xffff, background = 0;
     Byte font = 0, alignment = 0, paintOrder = 0;
+    bool visible = false;
     std::uint32_t updatedAt = 0;
 
     int scale() const { return font >= 2 ? 2 : 1; }
@@ -187,8 +188,9 @@ private:
     void screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size);
     void paintHostLine(unsigned profile, unsigned row);
     void clearHostDisplay(unsigned profile);
+    void hideHostDisplay(unsigned profile);
     void refreshScreen();
-    void notifyProgramChange();
+    void notifyProgramChange(bool requestScreen);
     void button(unsigned index, bool down);
     void buttonCc(Byte control, bool down);
     void shiftPad(unsigned index);
@@ -257,7 +259,7 @@ private:
     std::uint32_t octaveFlashStarted_ = 0, tapFlashStarted_ = 0;
     std::uint32_t arpFlashStarted_ = 0, repeatFlashStarted_ = 0;
     std::uint32_t screenActivity_ = 0, screenPing_ = 0;
-    Byte screenOwner_ = 0, padMuteRoute_ = 0, lastKnob_ = 0;
+    Byte screenClaim_ = 0, screenOwner_ = 0, padMuteRoute_ = 0, lastKnob_ = 0;
     enum class HostState : Byte { unknown, available, released };
     std::array<HostState, 3> hostStates_{};
     bool hostAutoSelectPending_ = true, preferNks_ = false;

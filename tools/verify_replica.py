@@ -14,7 +14,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
 from unicorn.arm_const import (
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
-    UC_ARM_REG_R3, UC_ARM_REG_R5, UC_ARM_REG_R6,
+    UC_ARM_REG_R3, UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R12,
 )
 
 import mkimage
@@ -211,6 +211,100 @@ def check_host_sessions(stock, pristine, image, native):
         assert actual_session(slot, packets) == original, (slot, packets, original)
     print("Six startup orders latch the first claim; background claims and active release match v1.43 after selection")
 
+    messages = [
+        (1, vendor_message(0x1C, 2)),
+        (1, vendor_message(0x10, 0, 1, *b"DAW LIVE")),
+        (2, vendor_message(0x2D, 1)),
+        (2, vendor_message(0x19, 1)),
+        (3, vendor_message(0x2D, 3)),
+        (3, vendor_message(0x19, 3)),
+        (3, vendor_message(0x10, 0, 2, *b"NKS LIVE")),
+        (0, vendor_message(0x2D, 0)),
+        (1, vendor_message(0x19, 2)),
+        (0, vendor_message(0x2D, 0)),
+        (1, vendor_message(0x1C, 0)),
+        (1, vendor_message(0x19, 2)),
+    ]
+    original = reference_session(stock, pristine, image, 0, messages, configured=True)
+    assert actual_session(0, messages) == original
+    draws = []
+
+    def capture_row(machine, _address, _size, _user):
+        row = machine.reg_read(UC_ARM_REG_R0)
+        text = bytes(machine.mem_read(machine.reg_read(UC_ARM_REG_R3), 32)).split(b"\0")[0]
+        draws.append((row, text))
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hook = stock.hook_add(UC_HOOK_CODE, capture_row, begin=0x08014D56, end=0x08014D56)
+    try:
+        call(stock, 0x08010174)
+    finally:
+        stock.hook_del(hook)
+    assert (1, b"DAW LIVE") in draws, draws
+    print("DAW reclaims buffered rows after SIC and NKS with the same mode and screen packets as v1.43")
+
+    dawpreset = bytearray(image[0x3D000:0x3D000 + 275])
+    dawpreset[0x10F] = 3
+    messages = [
+        (3, vendor_message(0x2D, 3)),
+        (1, vendor_message(0x64, 0, *dawpreset)),
+        (3, vendor_message(0x2C)),
+        (3, vendor_message(0x2D)),
+    ]
+    original = reference_session(stock, pristine, image, 1, messages, configured=True)
+    replica = actual_session(1, messages)
+    assert original[-2][3] == vendor_message(0x2C, 1)
+    assert replica[-2][3] == vendor_message(0x2C, 0)
+    assert original[-1][3] == replica[-1][3] == vendor_message(0x2D, 3)
+    print("Background live-program overwrite reproduces NKS with relative knobs in v1.43 and is isolated in r14")
+
+
+def check_stock_knob_output(stock, pristine, image):
+    emitted = []
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def capture_cc(machine, address, size, user):
+        regs = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
+        emitted.append(tuple(machine.reg_read(reg) & 127 for reg in regs))
+        skip(machine, address, size, user)
+
+    def turn_knob(machine, _address, _size, _user):
+        index = machine.mem_read(machine.reg_read(UC_ARM_REG_R6), 1)[0]
+        if index != 0:
+            machine.reg_write(UC_ARM_REG_PC, 0x08021307)
+            return
+        machine.reg_write(UC_ARM_REG_R4, RAM + 0xFEE0)
+        machine.reg_write(UC_ARM_REG_R12, RAM + 0x104C0)
+        machine.reg_write(UC_ARM_REG_R5, (2 * direction) & 0xffffffff)
+        machine.reg_write(UC_ARM_REG_PC, 0x080209AF)
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x080215F0, 0x08021340, 0x08011994, 0x08011C7A)]
+    for addr, callback in ((0x080207D8, turn_knob), (0x0800C2B6, capture_cc)):
+        hooks.append(stock.hook_add(UC_HOOK_CODE, callback, begin=addr, end=addr))
+    try:
+        for port, mode in ((1, 0), (2, 1), (3, 3)):
+            for relative in (False, True):
+                for direction in (1, -1):
+                    messages = [(port, vendor_message(0x2D, mode))]
+                    if relative:
+                        messages.append((0, vendor_message(0x2C, 1)))
+                    elif port != 1:
+                        messages.append((port, vendor_message(0x12, 0, 63)))
+                    reference_session(stock, pristine, image, 1, messages, configured=True)
+                    stock.mem_write(RAM + 0x104C0, struct.pack("<Q", 20000))
+                    emitted.clear()
+                    call(stock, 0x080207A4)
+                    value = (direction & 127) if port == 1 or relative else 63 + direction
+                    routes = (4, port) if port == 1 else (4, 0, port)
+                    assert emitted == [(route, 0, 24, value) for route in routes], (port, relative, direction, emitted)
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+    print("Stock knob rotation confirms 12 independent Abs/Rel and USB/DIN routing traces")
+
 
 def check_screen_heartbeat(stock, pristine, image, native):
     reference_session(stock, pristine, image, 0, [
@@ -365,6 +459,7 @@ def check_controller(stock, image, exe):
     print(native("host-knob-handoff"))
     print(native("concurrent-hosts"))
     print(native("plugin-knob-mode-handoff"))
+    print(native("daw-screen-handoff"))
     print(native("daw-return-title"))
     print(native("global-effects"))
     print(native("panel-smoke"))
@@ -410,6 +505,7 @@ def check_controller(stock, image, exe):
         assert len(want) == 38448 and got == want, f"screen dump command {command:#x}"
     print(f"{len(messages) + 5} wire-level SysEx comparisons match v1.43")
     check_host_sessions(stock, pristine, image, native)
+    check_stock_knob_output(stock, pristine, image)
     check_screen_heartbeat(stock, pristine, image, native)
     check_host_row_geometry(stock, pristine, image)
     check_pitch(stock, pristine, native)

@@ -141,6 +141,7 @@ void Controller::paintHostLine(unsigned profile, unsigned row)
         if (top < oldTextTop + entry.textHeight() && oldTextTop < bottom) entry.text.fill(0);
     }
     line.paintOrder = end + (previous == 0);
+    line.visible = true;
     line.updatedAt = now_;
 }
 
@@ -169,7 +170,12 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
             if (selected_ != programForProfile[profile - 1]) load(programForProfile[profile - 1], true);
         }
         if (profile == hostProfile() + 1) {
-            screenOwner_ = profile;
+            screenClaim_ = screenOwner_ = profile;
+            // Stock's 0x19 updates the buffered rows' revisions. A bare 0x1C
+            // enables the display without replaying rows hidden on release.
+            if (!enable) {
+                for (auto& line : hostLines_[profile - 1]) line.visible = line.paintOrder != 0;
+            }
             refreshScreen();
         }
     } else if (enable) {
@@ -177,8 +183,9 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
         if (released) {
             auto& host = hostStates_[released - 1];
             if (host != HostState::unknown) host = HostState::released;
-            clearHostDisplay(released - 1);
+            hideHostDisplay(released - 1);
         }
+        if (screenClaim_ == released) screenClaim_ = 0;
         if (screenOwner_ == released) screenOwner_ = 0;
     }
     if (enable) screenStatus(cable, profile ? screenOwner_ : 0);
@@ -191,14 +198,14 @@ bool Controller::acceptsKnobFeedback(unsigned cable) const
     return !active || !cable || cable == active || hostStates_[profileForCable[cable]] == HostState::unknown;
 }
 
-void Controller::notifyProgramChange()
+void Controller::notifyProgramChange(bool requestScreen)
 {
     if (!usbOnline_) return;
     const Byte mode = selected_ < 2 || selected_ == 15 ? selected_ : 2;
     const Byte profile = mode < 2 ? hostProfile() + 1 : 0;
     for (unsigned cable = 1; cable <= 3; ++cable) reply(cable, 0x2d, &mode, 1);
     for (unsigned cable = 1; cable <= 3; ++cable) screenStatus(cable, profile);
-    if (profile && screenOwner_ != profile) reply(selected_ + 1, 0x19, nullptr, 0);
+    if (profile && requestScreen) reply(activeHostCable(), 0x19, nullptr, 0);
     refreshScreen();
 }
 
@@ -237,6 +244,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     const Byte* payload = data + 7;
     const auto profile = profileForCable[cable];
     const Byte activeProfile = hostProfile() + 1;
+    const bool plugin = selected_ == 1 || selected_ == 15;
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
@@ -329,7 +337,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         if (size == 1 && payload[0] < 2 && acceptsKnobFeedback(cable)) {
             // The bulk host command has no profile. A late relative-mode
             // request must not change a Plugin slot, even via Main or SIC.
-            if (payload[0] == 0 || selected_ == 0 || editable()) setKnobMode(payload[0]);
+            if (payload[0] == 0 || !plugin) setKnobMode(payload[0]);
         }
         break;
     case 0x2d:
@@ -383,8 +391,18 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     case 0x64:
         if (size == programSize + 1 && payload[0] <= programCount) {
             if (payload[0] == 0) {
+                if (cable && activeProfile && cable != activeHostCable()) break;
                 Program updated;
                 std::copy_n(payload + 1, programSize, updated.bytes.begin());
+                if (cable && plugin) {
+                    // Dedicated Plugin ports can update the live program, but the selected
+                    // program or editor controls the knob encoding and its output route.
+                    updated.bytes[0x10f] = current_.bytes[0x10f];
+                    for (unsigned i = 0; i < knobValues_.size(); ++i) {
+                        const auto mode = Program::knobOffset(i) + 3;
+                        updated.bytes[mode] = current_.bytes[mode];
+                    }
+                }
                 activateProgram(updated);
             } else {
                 const auto index = payload[0] - 1;
@@ -417,7 +435,8 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             for (unsigned i = 0; i < size; i += 3) {
                 const unsigned index = (payload[i] << 7) | payload[i + 1];
                 if (auto* value = parameter(index)) {
-                    if (index >= 103 && (index - 103) % 4 == 0 && !acceptsKnobFeedback(cable)) continue;
+                    if (index >= 103 && (index - 103) % 4 == 0 &&
+                        (!acceptsKnobFeedback(cable) || (plugin && cable && payload[i + 2] != 0))) continue;
                     if (index == 0 || index == 1) silence();
                     if (index == 2) {
                         changeOctave(std::min<int>(payload[i + 2], 8) - octave_);

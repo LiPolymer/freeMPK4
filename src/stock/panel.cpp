@@ -136,6 +136,7 @@ void drawPanel(const View& view)
             for (unsigned paint = 0; paint < countRows; ++paint) {
                 const int i = order[paint];
                 const auto& row = (*view.hostLines)[i];
+                if (!row.visible) continue;
                 const int scale = row.scale();
                 const auto count = static_cast<int>(std::strlen(row.text.data()));
                 const int width = count * 6 * scale;

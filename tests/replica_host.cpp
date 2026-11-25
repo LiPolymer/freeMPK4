@@ -455,7 +455,16 @@ void pluginKnobModeHandoff()
             hostCommand(c, writeCable, 0x2c, {1}); // Before the new display is claimed.
             hostCommand(c, target, 0x1c, {profile});
             hostCommand(c, writeCable, 0x2c, {1}); // After the new display is claimed.
+            hostCommand(c, target, 0x6a, {0, 103, 1});
             hostCommand(c, previous, 0x6a, {0, 103, 1, 0, 107, 1});
+            auto update = factoryProgram(0);
+            update.bytes[0x10f] = static_cast<Byte>(target);
+            std::vector<Byte> snapshot{0};
+            snapshot.insert(snapshot.end(), update.bytes.begin(), update.bytes.end());
+            hostCommand(c, previous, 0x64, snapshot);
+            hostCommand(c, 1, 0x64, snapshot);
+            snapshot[1 + 0x10f] = 1;
+            hostCommand(c, target, 0x64, snapshot);
             clear(c);
 
             hostCommand(c, target, 0x2c);
@@ -477,7 +486,56 @@ void pluginKnobModeHandoff()
             assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 60}, {targetCin, 0xb0, 24, 60}}));
         }
     }
-    std::puts("Both Plugin handoffs preserve absolute CCs on all eight knobs against bulk relative writes on four cables");
+    std::puts("Both Plugin handoffs preserve eight absolute CCs across bulk, per-knob and live-program writes");
+}
+
+void dawScreenHandoff()
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    hostCommand(c, 1, 0x1c, {2});
+    hostCommand(c, 1, 0x10, {0, 1, 'D', 'A', 'W'});
+    hostCommand(c, 1, 0x10, {0, 2, 'L', 'I', 'V', 'E'});
+    drawPanel(c.view());
+    const auto live = frame;
+    hostCommand(c, 2, 0x2d, {1});
+    hostCommand(c, 2, 0x19, {1});
+    hostCommand(c, 2, 0x10, {0, 1, 'S', 'I', 'C'});
+    hostCommand(c, 3, 0x2d, {3});
+    hostCommand(c, 3, 0x19, {3});
+    hostCommand(c, 3, 0x10, {0, 1, 'N', 'K', 'S'});
+    assert(c.view().hostText && std::string_view(c.view().hostText) == "NKS");
+
+    press(c, Button::daw, 20);
+    assert(c.selected() == 0 && !c.view().hostLines);
+    hostCommand(c, 1, 0x19, {2});
+    drawPanel(c.view());
+    assert(c.view().hostLines && frame == live);
+
+    // DAW can resume its existing claim if no other profile claims the screen.
+    hostCommand(c, 3, 0x2d, {3});
+    press(c, Button::daw, 21);
+    drawPanel(c.view());
+    assert(c.view().hostLines && frame == live);
+
+    hostCommand(c, 3, 0x2d, {3});
+    hostCommand(c, 1, 0x10, {0, 2, 'N', 'E', 'W'});
+    press(c, Button::daw, 22);
+    assert(c.view().hostText && std::string_view(c.view().hostText) == "NEW");
+
+    hostCommand(c, 3, 0x2d, {3});
+    hostCommand(c, 1, 0x1c, {0});
+    press(c, Button::daw, 23);
+    hostCommand(c, 1, 0x1c, {2});
+    assert(!c.view().hostLines);
+    hostCommand(c, 1, 0x19, {2});
+    assert(c.view().hostText && std::string_view(c.view().hostText) == "NEW");
+    c.setUsb(false);
+    c.setUsb(true);
+    hostCommand(c, 1, 0x19, {2});
+    assert(!c.view().hostLines);
+    std::puts("DAW recovers its buffered rows after SIC and NKS without a new text packet");
 }
 
 void dawReturnTitle()
@@ -704,8 +762,8 @@ void hostRowClear()
         hostCommand(c, cable, 0x1c, {profile});
         assert(c.view().hostLines);
         assert(std::string_view((*c.view().hostLines)[0].text.data()) == "NEW");
-        assert(!(*c.view().hostLines)[4].text[0]);
-        assert(std::string_view(c.view().name) == (cable == 2 ? "PLUGIN" : "NKS"));
+        assert(std::string_view((*c.view().hostLines)[4].text.data()) == "OLD");
+        assert(std::string_view(c.view().name).substr(0, 10) == "OLD PRESET");
         turn(c, InputKind::knob, 0, 1, 21);
         assert(!c.view().hostParameter);
         hostCommand(c, cable, 0x1c, {0});
@@ -1436,6 +1494,7 @@ int main(int argc, char** argv)
     if (command == "host-knob-handoff") hostKnobHandoff();
     if (command == "concurrent-hosts") concurrentHosts();
     if (command == "plugin-knob-mode-handoff") pluginKnobModeHandoff();
+    if (command == "daw-screen-handoff") dawScreenHandoff();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();

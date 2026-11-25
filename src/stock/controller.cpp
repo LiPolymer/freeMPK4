@@ -155,7 +155,7 @@ void Controller::setUsb(bool online)
     for (unsigned profile = 0; profile < hostLines_.size(); ++profile) clearHostDisplay(profile);
     hostButtons_.fill({});
     hostPadModes_.fill(6);
-    screenOwner_ = padMuteRoute_ = 0;
+    screenClaim_ = screenOwner_ = padMuteRoute_ = 0;
     hostStates_.fill(HostState::unknown);
     if (!online) hostAutoSelectPending_ = true;
     parameterExpires_ = now_;
@@ -210,15 +210,17 @@ void Controller::load(unsigned index, bool claimScreen)
     hostAutoSelectPending_ = false;
     if (index != selected_) {
         const int profile = hostProfile();
-        if (profile >= 0) clearHostDisplay(profile);
-        screenOwner_ = 0;
+        if (profile >= 0 && selected_ != 0) hostParameters_[profile].fill({});
         padMuteRoute_ = 0;
     }
     selected_ = index;
     if (index == 1 || index == 15) preferNks_ = index == 15;
     activateProgram(presets_[index]);
-    if (claimScreen) screenOwner_ = hostProfile() + 1;
-    notifyProgramChange();
+    const Byte profile = hostProfile() + 1;
+    if (claimScreen) screenClaim_ = profile;
+    // Stock retains the last handshake, but a normal NKS load disables its screen.
+    screenOwner_ = claimScreen || (index < 2 && screenClaim_ == profile) ? profile : 0;
+    notifyProgramChange(!claimScreen);
 }
 
 void Controller::activateProgram(const Program& program)
@@ -1028,6 +1030,12 @@ void Controller::clearHostDisplay(unsigned profile)
     hostNameVisible_[profile] = false;
 }
 
+void Controller::hideHostDisplay(unsigned profile)
+{
+    for (auto& line : hostLines_[profile]) line.visible = false;
+    hostParameters_[profile].fill({});
+}
+
 View Controller::view() const
 {
     constexpr const char* titles[] = {"", "Load Program", "Save To", "Program Edit", "Pad Edit", "Knob Edit",
@@ -1048,9 +1056,10 @@ View Controller::view() const
     if (screen_ == Screen::home && profile >= 0) {
         if (screenOwner_ == profile + 1) {
             const auto& lines = hostLines_[profile];
-            if (std::any_of(lines.begin(), lines.end(), [](const auto& line) { return line.paintOrder != 0; })) {
+            if (std::any_of(lines.begin(), lines.end(), [](const auto& line) { return line.visible; })) {
                 hostLines = &lines;
-                hostText = lines[hostLabelRow_[profile]].text.data();
+                const auto& label = lines[hostLabelRow_[profile]];
+                if (label.visible) hostText = label.text.data();
             }
             const auto& parameter = hostParameters_[profile][lastKnob_];
             if (static_cast<std::int32_t>(parameterExpires_ - now_) > 0 &&
@@ -1529,8 +1538,8 @@ void Controller::advance(std::uint32_t now, std::uint32_t ticks)
         }
         if (ticks - screenActivity_ > 350000) {
             screenStatus(cable, 0);
-            screenOwner_ = 0;
-            clearHostDisplay(profile);
+            screenClaim_ = screenOwner_ = 0;
+            hideHostDisplay(profile);
         }
     }
     advanceButtonLights();
