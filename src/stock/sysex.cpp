@@ -245,6 +245,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     const auto profile = profileForCable[cable];
     const Byte activeProfile = hostProfile() + 1;
     const bool plugin = selected_ == 1 || selected_ == 15;
+    const bool activeNksPort = selected_ == 15 && cable == activeHostCable();
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
@@ -335,9 +336,8 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     case 0x2c:
         if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
         if (size == 1 && payload[0] < 2 && acceptsKnobFeedback(cable)) {
-            // The bulk host command has no profile. A late relative-mode
-            // request must not change a Plugin slot, even via Main or SIC.
-            if (payload[0] == 0 || !plugin) setKnobMode(payload[0]);
+            // NKS can negotiate its format after loading its preset.
+            if (payload[0] == 0 || !plugin || activeNksPort) setKnobMode(payload[0]);
         }
         break;
     case 0x2d:
@@ -435,12 +435,15 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             for (unsigned i = 0; i < size; i += 3) {
                 const unsigned index = (payload[i] << 7) | payload[i + 1];
                 if (auto* value = parameter(index)) {
-                    if (index >= 103 && (index - 103) % 4 == 0 &&
-                        (!acceptsKnobFeedback(cable) || (plugin && cable && payload[i + 2] != 0))) continue;
+                    const Byte setting = payload[i + 2];
+                    if (index >= 103 && (index - 103) % 4 == 0) {
+                        if (!acceptsKnobFeedback(cable)) continue;
+                        if (plugin && cable && setting != 0 && !(activeNksPort && setting == 1)) continue;
+                    }
                     if (index == 0 || index == 1) silence();
                     if (index == 2) {
-                        changeOctave(std::min<int>(payload[i + 2], 8) - octave_);
-                    } else *value = payload[i + 2];
+                        changeOctave(std::min<int>(setting, 8) - octave_);
+                    } else *value = setting;
                     if (index == 6) padMode_ = std::min<Byte>(*value, 2);
                     if (index == 12) keyCurve_ = std::min<Byte>(*value, 2);
                 }

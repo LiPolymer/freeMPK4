@@ -444,6 +444,7 @@ void pluginKnobModeHandoff()
         const Byte previousProfile = target == 2 ? 3 : 1;
         const Byte targetCin = (target << 4) | 0x0b;
         for (const unsigned writeCable : {0u, 1u, 2u, 3u}) {
+            if (target == 3 && writeCable == target) continue;
             Controller c;
             c.begin(defaults(), previous == 2 ? 1 : 15);
             c.setUsb(true);
@@ -455,7 +456,7 @@ void pluginKnobModeHandoff()
             hostCommand(c, writeCable, 0x2c, {1}); // Before the new display is claimed.
             hostCommand(c, target, 0x1c, {profile});
             hostCommand(c, writeCable, 0x2c, {1}); // After the new display is claimed.
-            hostCommand(c, target, 0x6a, {0, 103, 1});
+            if (target == 2) hostCommand(c, target, 0x6a, {0, 103, 1});
             hostCommand(c, previous, 0x6a, {0, 103, 1, 0, 107, 1});
             auto update = factoryProgram(0);
             update.bytes[0x10f] = static_cast<Byte>(target);
@@ -487,6 +488,58 @@ void pluginKnobModeHandoff()
         }
     }
     std::puts("Both Plugin handoffs preserve eight absolute CCs across bulk, per-knob and live-program writes");
+}
+
+void nksKnobNegotiation()
+{
+    for (const bool claimFirst : {false, true}) {
+        Controller c;
+        c.begin(defaults(), 1);
+        c.setUsb(true);
+        hostCommand(c, 1, 0x19, {2});
+        hostCommand(c, 2, 0x1c, {1});
+        hostCommand(c, 3, 0x2c, {1}); // NKS is not the active profile yet.
+        hostCommand(c, 3, 0x2d, {3});
+        assert(c.selected() == 15);
+
+        const auto checkMode = [&](Byte mode) {
+            clear(c);
+            hostCommand(c, 3, 0x2c);
+            const auto response = readUsb(c);
+            assert(response.size() == 3 && response.back() == (UsbMidiPacket{0x37, 1, mode, 0xf7}));
+        };
+        const auto checkKnob = [&](Byte index, int step, Byte value) {
+            turn(c, InputKind::knob, index, step, 10);
+            const Byte cc = 24 + index;
+            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, value}, {0x3b, 0xb0, cc, value}}));
+        };
+
+        checkMode(0);
+        if (claimFirst) hostCommand(c, 3, 0x1c, {3});
+        hostCommand(c, 3, 0x2c, {1});
+        if (!claimFirst) hostCommand(c, 3, 0x1c, {3});
+        hostCommand(c, 1, 0x2c, {0});
+        hostCommand(c, 2, 0x2c, {0});
+        checkMode(1);
+        for (Byte knob = 0; knob < 8; ++knob) {
+            checkKnob(knob, -1, 127);
+            checkKnob(knob, 1, 1);
+        }
+
+        hostCommand(c, 3, 0x2d, {3});
+        checkMode(0); // An explicit reload takes the format from the stored slot.
+        hostCommand(c, 3, 0x6a, {0, 103, 1});
+        checkMode(1);
+        checkKnob(0, -1, 127);
+        hostCommand(c, 3, 0x12, {1, 63});
+        checkKnob(1, -1, 62);
+
+        hostCommand(c, 3, 0x2c, {0});
+        checkMode(0);
+        hostCommand(c, 3, 0x12, {0, 63});
+        checkKnob(0, -1, 62);
+    }
+    std::puts("Active NKS can negotiate both knob formats before and after claiming the display");
 }
 
 void dawScreenHandoff()
@@ -1494,6 +1547,7 @@ int main(int argc, char** argv)
     if (command == "host-knob-handoff") hostKnobHandoff();
     if (command == "concurrent-hosts") concurrentHosts();
     if (command == "plugin-knob-mode-handoff") pluginKnobModeHandoff();
+    if (command == "nks-knob-negotiation") nksKnobNegotiation();
     if (command == "daw-screen-handoff") dawScreenHandoff();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "panel-smoke") panelSmoke();
