@@ -1,6 +1,6 @@
 # MPK mini IV 固件 UI 预览工具
 
-直接在电脑上编译固件的 C++ 显示代码，模拟面板按键和编码器输入，从实际绘制函数导出画面。默认生成 12 宫格预览，也可以输出逐张 160×80 PNG，方便比较不同版本。
+直接在电脑上编译固件的 C++ 显示代码，通过面板输入和模拟 USB MIDI 消息触发实际绘制函数。以 r21 为基准，一次可导出 **8 组、116 张**画面，覆盖当前控制器定义的 16 种页面状态。默认输出分组总览，也可以导出逐张 160×80 PNG。
 
 ## 运行
 
@@ -9,12 +9,24 @@
 ```sh
 python -m pip install -r requirements.txt
 python preview.py "../mpk4-v143-r21" --output "r21-preview.png" --frames "r21-frames"
+python preview.py "../mpk4-v143-r21" --group global --group hosts -o "r21-global-hosts.png"
 ```
 
-`--frames` 可省略。也可以分别把 r20 和 r21 的源码目录传给脚本，指定不同输出文件。
+`--group` 可重复使用，省略时导出全部画面。`--frames` 把单图按场景名输出到指定目录。比较两版时，分别以同样的组参数运行，给各版指定不同的输出路径。
+
+| 分组 | 覆盖 |
+| --- | --- |
+| `home` | DAW／Plugin／User／NKS 的板载主页、内外时钟、预设长标题、旋钮绝对及相对反馈、Pad Note／CC／PC、弹窗消失 |
+| `programs` | Load、Save To、Program Edit 入口、保存等待、成功和写保护提示 |
+| `global` | Global 全部字段与代表性编辑态 |
+| `arp` | Arp Setup 全部字段、代表性编辑态和外部时钟选择 |
+| `performance` | Note Repeat、Chord、Scale 的全部字段与代表性编辑态 |
+| `pattern` | Pattern Edit 全部字段、槽选择与保存确认 |
+| `editors` | Pad／Knob Edit 全部字段、Pad Bank B、编辑态切换旋钮目标 |
+| `hosts` | DAW／SIC／NKS 基础画面、参数弹窗、DAW 释放与 NKS 小字行清除 |
 
 ## 添加画面
 
-在 `capture.cpp` 的 `capture()` 追加面板操作和 `snapshot()`，然后在 `preview.py` 的 `SCREENS` 添加对应的文件名和标题。截图逻辑共用固件的 `Controller`、`drawPanel()` 和 `Display::Canvas`，由电脑端帧缓冲接住像素。拼图做 2 倍最近邻放大，单图保留原始尺寸。拼图标题使用本机 DejaVu Sans，可用时与交付的 r21 预览一致。
+在 `capture.cpp` 对应组追加面板操作和 `group.shot()`。单图文件名和说明在这里一起定义，Python 自动读取。菜单用 `group.menu()` 遍历所有字段，指定需要抓取的编辑态。截图共用固件的 `Controller`、`drawPanel()` 和 `Display::Canvas`，拼图采用 2 倍最近邻放大，单图保留原始尺寸。压缩包的 `examples/` 有一份 r21 完整总览。
 
-预览反映固件帧缓冲里的 RGB565 画面。实际 LCD 的亮度、对比度和刷新效果需要上板检查。
+预览反映固件帧缓冲里的 RGB565 画面。宿主文字和状态由脚本模拟，实际 DAW／插件交互及 LCD 刷新观感需上板核对。
