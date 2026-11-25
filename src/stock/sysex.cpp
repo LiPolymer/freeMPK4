@@ -326,7 +326,11 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         break;
     case 0x2c:
         if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
-        if (size == 1 && payload[0] < 2 && acceptsKnobFeedback(cable)) setKnobMode(payload[0]);
+        if (size == 1 && payload[0] < 2 && acceptsKnobFeedback(cable)) {
+            // The bulk host command has no profile. A late relative-mode
+            // request must not change a Plugin slot, even via Main or SIC.
+            if (payload[0] == 0 || selected_ == 0 || editable()) setKnobMode(payload[0]);
+        }
         break;
     case 0x2d:
         if (!size) {
@@ -413,6 +417,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             for (unsigned i = 0; i < size; i += 3) {
                 const unsigned index = (payload[i] << 7) | payload[i + 1];
                 if (auto* value = parameter(index)) {
+                    if (index >= 103 && (index - 103) % 4 == 0 && !acceptsKnobFeedback(cable)) continue;
                     if (index == 0 || index == 1) silence();
                     if (index == 2) {
                         changeOctave(std::min<int>(payload[i + 2], 8) - octave_);

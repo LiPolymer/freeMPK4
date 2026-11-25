@@ -306,13 +306,13 @@ void hostKnobHandoff()
             turnAndCheck(0, 1, 1, cableCin);
             turnAndCheck(0, 1, 2, cableCin);
 
-            // Configuration still works through the DAW cable in Plugin and NKS.
+            // Unidentified configuration ports can still feed knob values.
             hostCommand(c, 1, 0x12, {0, 64});
             hostCommand(c, cable, 0x1c, {screenProfile});
             clear(c);
             turnAndCheck(0, 1, 65, cableCin);
             turnAndCheck(0, -1, 64, cableCin);
-            hostCommand(c, 1, 0x2c, {1});
+            hostCommand(c, 0, 0x6a, {0, 103, 1});
             turnAndCheck(0, -1, 127, cableCin);
             hostCommand(c, 1, 0x2c, {0});
             hostCommand(c, 1, 0x12, {0, 64});
@@ -393,8 +393,8 @@ void concurrentHosts()
     turn(c, InputKind::knob, 0, -1, 11);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 62}, {0x2b, 0xb0, 24, 62}}));
 
-    // Main keeps editor access, and an explicitly selected NKS remains preferred.
-    hostCommand(c, 0, 0x2c, {1});
+    // A targeted editor write can still change one knob, and NKS remains selectable.
+    hostCommand(c, 0, 0x6a, {0, 103, 1});
     turn(c, InputKind::knob, 0, -1, 12);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 127}, {0x2b, 0xb0, 24, 127}}));
     hostCommand(c, 0, 0x62, {16});
@@ -434,6 +434,50 @@ void concurrentHosts()
     hostCommand(c, 1, 0x1c, {2});
     assert(c.selected() == 15); // A new USB session can adopt its first claim.
     std::puts("Concurrent host claims, Plugin preference, scoped feedback, release and USB reset OK");
+}
+
+void pluginKnobModeHandoff()
+{
+    for (const unsigned target : {2u, 3u}) {
+        const unsigned previous = 5 - target;
+        const Byte profile = target == 2 ? 1 : 3;
+        const Byte previousProfile = target == 2 ? 3 : 1;
+        const Byte targetCin = (target << 4) | 0x0b;
+        for (const unsigned writeCable : {0u, 1u, 2u, 3u}) {
+            Controller c;
+            c.begin(defaults(), previous == 2 ? 1 : 15);
+            c.setUsb(true);
+            hostCommand(c, previous, 0x1c, {previousProfile});
+            hostCommand(c, 0, 0x6a, {0, 103, 1});
+            hostCommand(c, writeCable, 0x2c, {1}); // A write in flight from the old profile.
+            hostCommand(c, target, 0x2d, {profile});
+            assert(c.selected() == (target == 2 ? 1u : 15u));
+            hostCommand(c, writeCable, 0x2c, {1}); // Before the new display is claimed.
+            hostCommand(c, target, 0x1c, {profile});
+            hostCommand(c, writeCable, 0x2c, {1}); // After the new display is claimed.
+            hostCommand(c, previous, 0x6a, {0, 103, 1, 0, 107, 1});
+            clear(c);
+
+            hostCommand(c, target, 0x2c);
+            const Byte queryCin = (target << 4) | 0x07;
+            const auto modeReply = readUsb(c);
+            assert(modeReply.size() == 3 && modeReply.back() == (UsbMidiPacket{queryCin, 1, 0, 0xf7}));
+            for (Byte knob = 0; knob < 8; ++knob) {
+                hostCommand(c, target, 0x12, {knob, 63});
+                turn(c, InputKind::knob, knob, -1, 10);
+                const Byte cc = 24 + knob;
+                assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, 62}, {targetCin, 0xb0, cc, 62}}));
+            }
+
+            hostCommand(c, 0, 0x6a, {0, 103, 1});
+            turn(c, InputKind::knob, 0, -1, 11);
+            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 127}, {targetCin, 0xb0, 24, 127}}));
+            hostCommand(c, target, 0x2c, {0});
+            turn(c, InputKind::knob, 0, -1, 12);
+            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 60}, {targetCin, 0xb0, 24, 60}}));
+        }
+    }
+    std::puts("Both Plugin handoffs preserve absolute CCs on all eight knobs against bulk relative writes on four cables");
 }
 
 void dawReturnTitle()
@@ -1391,6 +1435,7 @@ int main(int argc, char** argv)
     if (command == "host-smoke") hostSmoke();
     if (command == "host-knob-handoff") hostKnobHandoff();
     if (command == "concurrent-hosts") concurrentHosts();
+    if (command == "plugin-knob-mode-handoff") pluginKnobModeHandoff();
     if (command == "daw-return-title") dawReturnTitle();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();

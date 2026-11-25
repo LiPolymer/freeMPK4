@@ -164,11 +164,21 @@ def check_host_sessions(stock, pristine, image, native):
             (cable, 0x2D, mode), (cable, 0x60, 0, 0, 0, 0),
         ])
         for port in range(4):
+            if slot == 0:
+                count += session(slot, [(port, 0x2C, 1), (cable, 0x2C)])
+            else:
+                packets = [(port, vendor_message(0x2C, 1)), (cable, vendor_message(0x2C))]
+                original = reference_session(stock, pristine, image, slot, packets, configured=True)
+                actual = actual_session(slot, packets)
+                assert original[0] == actual[0] == (b"",) * 4
+                assert original[1][cable] == vendor_message(0x2C, 1)
+                assert actual[1] == tuple(vendor_message(0x2C, 0) if p == cable else b"" for p in range(4))
             count += session(slot, [
-                (port, 0x2C, 1), (cable, 0x2C), (port, 0x2C, 0), (cable, 0x2C),
+                (port, 0x2C, 0), (cable, 0x2C),
                 (port, 0x12, 0, 73), (cable, 0x60, 0, 0, 0, 0),
             ])
     print(f"{count} stateful DAW, Plugin and NKS SysEx exchanges match v1.43 on all four cables")
+    print("Bulk relative mode is deliberately rejected in Plugin on all four cables")
 
     for slot, cable, profile, mode in ((0, 2, 1, 1), (1, 1, 2, 0), (2, 3, 3, 15)):
         name = b"HOST ENABLE".ljust(16)
@@ -354,6 +364,7 @@ def check_controller(stock, image, exe):
     print(native("host-smoke"))
     print(native("host-knob-handoff"))
     print(native("concurrent-hosts"))
+    print(native("plugin-knob-mode-handoff"))
     print(native("daw-return-title"))
     print(native("global-effects"))
     print(native("panel-smoke"))
