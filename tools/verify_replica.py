@@ -723,6 +723,45 @@ def check_preset_tempo(stock, pristine, image, native):
     print("Five stock Save To tempos and octave retention match v1.43")
 
 
+def check_knob_edit_notices(stock, pristine, image, native):
+    sent = [bytearray() for _ in range(4)]
+    configured = True
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def usb_state(machine, address, size, user):
+        machine.reg_write(UC_ARM_REG_R0, 3 if configured else 0)
+        skip(machine, address, size, user)
+
+    def send_byte(machine, address, size, user):
+        sent[machine.reg_read(UC_ARM_REG_R0)].append(machine.reg_read(UC_ARM_REG_R1) & 255)
+        skip(machine, address, size, user)
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, handler, begin=addr, end=addr) for addr, handler in
+             ((0x0800F2B0, send_byte), (0x080112EC, usb_state), (0x080215F0, skip), (0x08021340, skip))]
+    try:
+        cases = [(2, knob, field, True, delta) for knob in range(8) for field in range(4) for delta in (-1, 1)]
+        cases += [(slot, 4, 0, online, 1) for slot in (0, 1, 15) for online in (False, True)]
+        for slot, knob, field, configured, delta in cases:
+            reference_session(stock, pristine, image, slot, [])
+            stock.mem_write(RAM + 0x105E0, b"\x17")  # Knob Edit
+            stock.mem_write(RAM + 0x105E4, bytes((1, field)))
+            stock.mem_write(RAM + 0x105A8, bytes((knob,)))
+            for packet in sent:
+                packet.clear()
+            call(stock, 0x08021AD0, delta & 0xffffffff)
+            output = [bytearray() for _ in range(4)]
+            for packet in native("knob-edit-notice", slot, knob, field, int(configured), delta).splitlines():
+                cable, data = packet.split()
+                output[int(cable)] += bytes.fromhex(data)
+            assert output == sent, (slot, knob, field, configured, delta, output, sent)
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+    print(f"{len(cases)} stock Knob Edit notices match v1.43")
+
+
 def check_controller(stock, image, exe):
     def native(*args):
         return subprocess.check_output([str(exe), *map(str, args)], text=True).strip()
@@ -766,6 +805,7 @@ def check_controller(stock, image, exe):
     check_encoder_routing(stock, pristine, image, native)
     check_menu_controls(stock, pristine, image, native)
     check_preset_tempo(stock, pristine, image, native)
+    check_knob_edit_notices(stock, pristine, image, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
     messages += [vendor_message(0x6E, i) for i in range(8)]

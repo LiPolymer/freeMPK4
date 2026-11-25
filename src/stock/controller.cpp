@@ -1053,6 +1053,12 @@ void Controller::adjustSetting(const Setting& s, int delta)
     if (s.value == &current_.bytes[0x10] || s.value == &current_.bytes[0x11] ||
         (s.value == &globals_.din && value != globals_.din)) silence();
     *const_cast<Byte*>(s.value) = static_cast<Byte>(value & 127);
+    if (changed && screen_ == Screen::knob && usbOnline_) {
+        // Stock Knob Edit uses this legacy index for both the ID and payload lookup.
+        const Byte index = static_cast<Byte>(0x27 + 4 * target_ + field_);
+        const Byte payload[] = {0, index, *parameter(index)};
+        reply(activeHostCable(), 0x6a, payload, sizeof payload);
+    }
     if (s.value == &keyCurve_) current_.bytes[0x1c] = keyCurve_;
     if (s.value == &globals_.pedal) updateSustain();
     if (s.value == &latch_ && !value) { setFreeze(false); arpKeys_ = keys_; arpSequenceDirty_ = true; }

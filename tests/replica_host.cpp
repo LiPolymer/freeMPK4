@@ -1602,6 +1602,29 @@ void localUi()
     std::puts("Local UI targets, overlays, save notice, protection and source slot regression OK");
 }
 
+void knobEditNotice(unsigned slot, unsigned knob, unsigned field, bool online, int delta)
+{
+    Controller c;
+    auto programs = defaults();
+    programs[slot].bytes[0x18] = 0;
+    c.begin(programs, slot);
+    c.setUsb(online);
+    button(c, Button::shift, true, 10);
+    press(c, Button::octaveDown, 11);
+    turn(c, InputKind::knob, knob, 1, 12);
+    button(c, Button::shift, false, 13);
+    assert(c.view().screen == Screen::knob && c.view().editorTarget == static_cast<int>(knob));
+    turn(c, InputKind::encoder, 0, field, 14);
+    press(c, Button::encoder, 15);
+    readUsb(c);
+    turn(c, InputKind::encoder, 0, delta, 16);
+    for (const auto& packet : readUsb(c)) {
+        std::printf("%u ", packet[0] >> 4);
+        for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
+        std::puts("");
+    }
+}
+
 void presetTempo(int bpm)
 {
     Controller c;
@@ -2211,6 +2234,9 @@ int main(int argc, char** argv)
     if (command == "local-menu" && argc == 3) localMenu(argv[2]);
     if (command == "preset-menus" && argc == 3) presetMenus(std::atoi(argv[2]));
     if (command == "local-ui") localUi();
+    if (command == "knob-edit-notice" && argc == 7)
+        knobEditNotice(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]),
+                       std::atoi(argv[5]), std::atoi(argv[6]));
     if (command == "preset-tempo" && argc == 3) presetTempo(std::atoi(argv[2]));
     if (command == "global-effects") globalEffects();
     if (command == "arp-knob" && argc == 6)
