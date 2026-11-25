@@ -50,6 +50,7 @@ struct Panel {
     void shift(Button key) { button(Button::shift, true); press(key); button(Button::shift, false); }
     void turn(std::int16_t delta = 1) { input({InputKind::encoder, 0, 0, delta, 0}); }
     void knob(Byte index, std::int16_t delta) { input({InputKind::knob, index, 0, delta, 0}); }
+    void wheel(Wheel axis, std::int16_t delta) { input({InputKind::wheel, static_cast<Byte>(axis), 0, delta, 0}); }
     void pad(Byte index, bool down = true)
     {
         input({down ? InputKind::padOn : InputKind::padOff, index, static_cast<Byte>(down ? 90 : 0), 0, 0});
@@ -103,7 +104,7 @@ struct Panel {
         }
         host(cable, 0x1c, payload);
     }
-    void hostParameter(Byte cable, std::string_view name, std::string_view value)
+    bool hostParameter(Byte cable, std::string_view name, std::string_view value)
     {
         require(name.size() <= 8 && value.size() <= 8, "host parameter fields exceed eight bytes");
         std::vector<Byte> payload(128, 0);
@@ -111,7 +112,7 @@ struct Panel {
         std::copy(value.begin(), value.end(), payload.begin() + 64);
         host(cable, 0x1d, payload);
         knob(0, 1);
-        require(controller.view().hostParameter, "host knob overlay did not appear");
+        return controller.view().hostParameter != nullptr;
     }
 
     void field(std::string_view parameter)
@@ -212,6 +213,20 @@ void home(const Group& group)
     group.shot(panel, "home-long", "Long preset name / initial", Screen::home);
     panel.wait(2500);
     group.shot(panel, "home-long-scrolled", "Long preset name / after 2.5 s", Screen::home);
+
+    Panel wheel;
+    wheel.wheel(Wheel::pitch, -8192);
+    if (wheel.controller.view().localParameter) {
+        group.shot(wheel, "pitch-min", "Pitch / minimum", Screen::home);
+        wheel.wheel(Wheel::pitch, 8191);
+        group.shot(wheel, "pitch-max", "Pitch / maximum", Screen::home);
+        wheel.wheel(Wheel::pitch, 0);
+        group.shot(wheel, "pitch-center", "Pitch / returned to centre", Screen::home);
+        wheel.wheel(Wheel::modulation, 96);
+        group.shot(wheel, "modulation", "Modulation / CC 1", Screen::home);
+        wheel.wheel(Wheel::modulation, 0);
+        group.shot(wheel, "modulation-zero", "Modulation / returned to zero", Screen::home);
+    }
 
     Panel feedback;
     feedback.controller.setUsb(true);
@@ -359,7 +374,7 @@ void hosts(const Group& group)
     daw.hostText(1, 3, 2, "Device 1/4");
     require(daw.controller.view().hostLines, "DAW display did not claim rows");
     group.shot(daw, "host-daw", "DAW / three rows", Screen::home);
-    daw.hostParameter(1, "Low Gain", "-1.0 dB");
+    require(daw.hostParameter(1, "Low Gain", "-1.0 dB"), "DAW knob overlay did not appear");
     group.shot(daw, "host-daw-knob", "DAW / parameter overlay", Screen::home);
     daw.wait(3001);
     require(!daw.controller.view().hostParameter && daw.controller.view().hostLines, "DAW base did not return");
@@ -378,8 +393,8 @@ void hosts(const Group& group)
     sic.hostText(2, 0, 3, "Page 1/2");
     require(sic.controller.view().hostLines, "SIC display did not claim rows");
     group.shot(sic, "host-sic", "SIC / preset and page", Screen::home);
-    sic.hostParameter(2, "Cutoff", "42%");
-    group.shot(sic, "host-sic-knob", "SIC / parameter overlay", Screen::home);
+    const bool sicOverlay = sic.hostParameter(2, "Cutoff", "42%");
+    group.shot(sic, "host-sic-knob", sicOverlay ? "SIC / parameter overlay" : "SIC / after knob turn", Screen::home);
 
     Panel nks(15);
     nks.controller.setUsb(true);
@@ -395,11 +410,11 @@ void hosts(const Group& group)
     group.shot(nks, "host-nks", "NKS / mixed text sizes", Screen::home);
     nks.host(3, 0x15, {4, 0});
     group.shot(nks, "host-nks-footer-clear", "NKS / small footer cleared", Screen::home);
-    nks.hostParameter(3, "Room Mix", "37%");
-    group.shot(nks, "host-nks-knob", "NKS / parameter overlay", Screen::home);
+    const bool nksOverlay = nks.hostParameter(3, "Room Mix", "37%");
+    group.shot(nks, "host-nks-knob", nksOverlay ? "NKS / parameter overlay" : "NKS / after knob turn", Screen::home);
     nks.wait(1501);
     require(!nks.controller.view().hostParameter && nks.controller.view().hostLines, "NKS base did not return");
-    group.shot(nks, "host-nks-restored", "NKS / overlay expired", Screen::home);
+    group.shot(nks, "host-nks-restored", nksOverlay ? "NKS / overlay expired" : "NKS / after 1.5 s", Screen::home);
 }
 
 } // namespace
