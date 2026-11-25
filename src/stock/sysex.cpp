@@ -105,6 +105,11 @@ void Controller::screenStatus(unsigned cable, Byte profile)
     reply(cable, 0x19, response.data(), profile ? response.size() : 1);
 }
 
+void Controller::refreshScreen()
+{
+    screenActivity_ = screenPing_ = clockTime_;
+}
+
 void Controller::notifyProgramChange()
 {
     if (!usbOnline_) return;
@@ -113,6 +118,7 @@ void Controller::notifyProgramChange()
     for (unsigned cable = 1; cable <= 3; ++cable) reply(cable, 0x2d, &mode, 1);
     for (unsigned cable = 1; cable <= 3; ++cable) screenStatus(cable, profile);
     if (profile && screenOwner_ != profile) reply(selected_ + 1, 0x19, nullptr, 0);
+    refreshScreen();
 }
 
 Byte* Controller::parameter(unsigned index)
@@ -159,6 +165,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             std::copy_n(payload + 2, chars, line.text.begin());
             line.text[chars] = 0;
             hostLabelRow_[profile] = payload[1];
+            refreshScreen();
         }
         break;
     case 0x11:
@@ -169,6 +176,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.foreground = (darkText[payload[1] / 32] >> (payload[1] % 32)) & 1 ? 0 : 0xffff;
             line.background = rgb565(colour >> 16, colour >> 8, colour);
             line.alignment = 1;
+            refreshScreen();
         }
         break;
     case 0x12:
@@ -194,6 +202,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.alignment = payload[2];
             line.foreground = packed565(payload + 3);
             line.background = packed565(payload + 6);
+            refreshScreen();
         }
         break;
     case 0x15:
@@ -201,12 +210,16 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             auto& line = hostLines_[profile][payload[0]];
             line.text[0] = 0;
             line.font = 2 * payload[1];
+            refreshScreen();
         }
         break;
     case 0x19:
     case 0x1c:
         if (!size) {
-            if (command == 0x19) screenStatus(cable, activeProfile);
+            if (command == 0x19) {
+                screenStatus(cable, activeProfile);
+                refreshScreen();
+            }
         } else if (size == 1 || size == 17) {
             const Byte request = payload[0];
             if (size == 17 && request >= 1 && request <= 3)
@@ -214,6 +227,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             if (request == 3 && cable == 3) nksAvailable_ = true;
             if (request && request == activeProfile) {
                 screenOwner_ = request;
+                refreshScreen();
             } else if (!request && command == 0x1c) {
                 if (screenOwner_) hostLines_[screenOwner_ - 1].fill({});
                 if (cable == 3) nksAvailable_ = false;
@@ -343,8 +357,8 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         }
         break;
     case 0x6b:
-        if (!size) reply(cable, command, pattern_.data(), pattern_.size());
-        else if (size == pattern_.size()) std::copy_n(payload, size, pattern_.begin());
+        if (!size) reply(cable, command, pattern_.steps.data(), pattern_.steps.size());
+        else if (size <= pattern_.steps.size()) std::copy_n(payload, size, pattern_.steps.begin());
         break;
     case 0x6c:
         if (!size) {

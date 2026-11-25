@@ -12,6 +12,21 @@ using Byte = std::uint8_t;
 
 enum class Screen { home, load, save, program, pad, knob, global, arp, repeat, chord, scale, pattern };
 
+struct Pattern {
+    Byte saved = 0, mode = 0, division = 2, octaves = 0, swing = 0;
+    Byte view = 0, rest = 0, length = 16, accent = 10;
+    std::array<Byte, 16> steps{{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1}};
+
+    bool valid() const;
+};
+static_assert(sizeof(Pattern) == 25, "v1.43 pattern record");
+
+struct PatternBank {
+    std::array<Pattern, 16> records{};
+    Byte selected = 0;
+};
+static_assert(sizeof(PatternBank) == 401, "pattern bank flash record");
+
 struct HostLine {
     std::array<char, 33> text{};
     Rgb565 foreground = 0xffff, background = 0;
@@ -40,6 +55,10 @@ public:
     using Presets = std::array<Program, programCount>;
 
     void begin(const Presets& presets, unsigned index);
+    void restorePatterns(const PatternBank& patterns);
+    const PatternBank& patternBank() const { return patternBank_; }
+    bool patternSavePending() const { return patternsDirty_; }
+    void patternSaveCompleted() { patternsDirty_ = false; }
     void input(const InputEvent& event, std::uint32_t now);
     void receive(const UsbMidiPacket& packet);
     void advance(std::uint32_t now, std::uint32_t ticks);
@@ -92,8 +111,12 @@ private:
     struct Notes {
         std::array<Byte, 5> pitch{};
         unsigned count = 0;
-        Byte velocity = 0;
+        Byte velocity = 0, directChannel = 0xff;
         std::uint32_t order = 0;
+    };
+
+    struct ArpNote {
+        Byte pitch, velocity;
     };
 
     struct PadState {
@@ -120,6 +143,8 @@ private:
     void show(Screen screen);
     void adjust(int delta);
     void enter();
+    void selectPattern(unsigned index);
+    void loadPattern(unsigned index);
     Setting setting() const;
     unsigned settingCount() const;
     bool editable() const;
@@ -134,6 +159,7 @@ private:
     void sysexCommand(unsigned cable, const Byte* data, unsigned n);
     void hostFeedback(unsigned cable, const UsbMidiPacket& packet);
     void screenStatus(unsigned cable, Byte profile);
+    void refreshScreen();
     void notifyProgramChange();
     void button(unsigned index, bool down);
     void buttonCc(Byte control, bool down);
@@ -144,7 +170,7 @@ private:
     void padGate(PadState& pad, bool on);
     void keyDown(unsigned index, Byte velocity);
     void keyUp(unsigned index);
-    void keyGate(const Notes& notes, bool on);
+    void keyGate(const Notes& notes, bool on, Byte ch);
     void keyMessage(Byte status, int pitch, int velocity = 0);
     bool performanceKey(unsigned index);
     void releaseArp(bool all = true);
@@ -157,10 +183,12 @@ private:
     void clockPulse();
     void externalClock(Byte status, unsigned position = 0);
     void stopGeneratedNotes();
+    void buildArpSequence();
     void performArp(Byte step, unsigned length, bool ratchet);
     void resetArpStep();
     void resetRepeatStep();
     void setArp(bool enabled);
+    void setFreeze(bool enabled);
     void setRepeat(bool enabled);
     void silence();
     void seekRates(unsigned position);
@@ -170,7 +198,7 @@ private:
     Presets presets_{};
     Program current_{};
     std::array<Notes, Controls::keyCount> keys_{}, arpKeys_{};
-    std::array<Byte, 128> sounding_{};
+    std::array<std::array<Byte, 128>, 16> sounding_{};
     std::array<PadState, 8> pads_{};
     std::array<Byte, 8> knobValues_{};
     struct PadOverride { std::uint32_t off = 0, on = 0; bool active = false; };
@@ -179,6 +207,7 @@ private:
     std::array<std::array<std::uint16_t, 5>, 3> curves_{};
     std::array<Byte, 9> flags_ = {4, 12, 0, 0, 0, 1, 0, 0, 0};
     std::array<bool, 128> arpSounding_{};
+    std::array<bool, 128> arpSustained_{};
     std::array<std::uint32_t, 128> arpEnds_{};
     std::array<Byte, 128> arpRatchet_{};
     std::array<std::array<char, 17>, 3> hostNames_{};
@@ -188,6 +217,7 @@ private:
     std::array<Byte, 24> hostButtonModes_{};
     std::array<Byte, 16> hostPadModes_{};
     std::uint32_t parameterExpires_ = 0;
+    std::uint32_t screenActivity_ = 0, screenPing_ = 0;
     Byte screenOwner_ = 0, padMuteRoute_ = 0, lastKnob_ = 0;
     bool nksAvailable_ = false;
     Byte deviceId_ = 0;
@@ -199,14 +229,17 @@ private:
     Queue<128> din_;
     std::uint32_t now_ = 0, clockTime_ = 0, nextClock_ = 0, lastTap_ = 0, keyOrder_ = 0;
     std::uint32_t externalEdge_ = 0, externalPeriod_ = 0;
-    std::uint32_t rng_ = 0x13571dbu;
+    std::uint32_t rng_ = 0;
     std::uint16_t dirtyPresets_ = 0;
     unsigned selected_ = 0, candidate_ = 0, field_ = 0, target_ = 0;
     unsigned arpStep_ = 0, arpGrid_ = 0, arpPulse_ = 0, repeatPulse_ = 0, clockCount_ = 0;
     unsigned arpInterval_ = 48, repeatInterval_ = 48, externalPulses_ = 0;
+    std::array<ArpNote, Controls::keyCount * 5 * 8> arpSequence_{};
+    unsigned arpCount_ = 0, mutateCarry_ = 0, randomCarry_ = 0;
+    bool arpSequenceDirty_ = true;
     unsigned ratchetAt_ = 0, ratchetLength_ = 0;
     bool arpEven_ = true, repeatEven_ = true;
-    bool usbOnline_ = false, externalRunning_ = true, edgeSeen_ = false, tapSeen_ = false;
+    bool usbOnline_ = false, externalRunning_ = false, skipFirstClock_ = false, tapSeen_ = false;
     bool metronomeSounding_ = false;
     bool editing_ = false, shift_ = false, sustain_ = false, pedalPolarity_ = true;
     bool pedalKnown_ = false, pedalHigh_ = false, arpHeld_ = false, repeatHeld_ = false;
@@ -223,8 +256,11 @@ private:
     unsigned tempo_ = 120;
     std::array<unsigned, 7> tapIntervals_{};
     unsigned tapCount_ = 0, tapIndex_ = 0;
-    std::array<Byte, 16> pattern_{};
-    Byte patternEnabled_ = 0, patternView_ = 0, patternRest_ = 0, patternLong_ = 1, patternAccent_ = 10;
+    PatternBank patternBank_{};
+    Pattern pattern_{}, playingPattern_{};
+    Byte patternEnabled_ = 0, patternCandidate_ = 0, patternSave_ = 0;
+    bool patternsDirty_ = false, patternQueued_ = false;
+    Byte freeze_ = 0, freezeChannel_ = 1;
     Byte arpMutate_ = 0, mutatePercent_ = 50, randomPercent_ = 50;
 };
 

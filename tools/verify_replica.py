@@ -158,6 +158,37 @@ def check_host_sessions(stock, pristine, image, native):
     print(f"{count} stateful DAW, Plugin and NKS SysEx exchanges match v1.43 on all four cables")
 
 
+def check_screen_heartbeat(stock, pristine, image, native):
+    reference_session(stock, pristine, image, 0, [
+        (1, vendor_message(0x1C, 2)), (1, vendor_message(0x10, 0, 1, *b"DAW")),
+    ])
+    emitted = bytearray()
+
+    def tx(machine, _address, _size, _user):
+        assert machine.reg_read(UC_ARM_REG_R0) == 1
+        emitted.append(machine.reg_read(UC_ARM_REG_R1) & 255)
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def skip_lcd(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, callback, begin=addr, end=addr)
+             for callback, addr in ((tx, 0x0800F2B0), (skip_lcd, 0x08014D56))]
+    try:
+        want = []
+        for now in (2000, 2001, 4002, 6003, 7001):
+            stock.mem_write(RAM + 0x104C0, struct.pack("<Q", now * 50))
+            call(stock, 0x08010174)
+            want.append(bytes(emitted))
+            emitted.clear()
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+    actual = [bytes.fromhex(line.removesuffix("|")) for line in native("host-heartbeat").splitlines()]
+    assert actual == want, (actual, want)
+    print("Screen heartbeat, ownership timeout and host reacquisition regression passed")
+
+
 def check_pitch(stock, pristine, native):
     stock.mem_write(RAM, pristine)
     cases = [(mode, 0, False, -1, 0) for mode in range(19)]
@@ -200,6 +231,54 @@ def check_repeat_grid(stock, native):
     print("24 Note Repeat grids match the v1.43 division and swing intervals at 50% gate")
 
 
+def check_arp_grid(stock, pristine, image, native):
+    cases = [(mode, octaves, 0, b"") for mode in range(7) for octaves in (0, 1)]
+    cases += [(0, 1, 23, b""), (5, 1, 50, b"")]
+    cases += [(0, 0, 0, bytes(steps + [1] * 12))
+              for steps in ([3, 9, 1, 5], [1, 13, 1, 5], [5, 5, 5, 1], [5, 9, 0, 1])]
+    for mode, octaves, mutate, steps in cases:
+        stock.mem_write(RAM, pristine)
+        stock.mem_write(RAM + 0xF900, image[0x3D400:0x3D400 + 275])
+        for index, (pitch, order) in enumerate(((48, 2), (52, 1), (55, 3))):
+            key = RAM + 0xE0A0 + index * 40
+            stock.mem_write(key + 0x1F, bytes([order, order]))
+            stock.mem_write(key + 0x10, bytes([0, pitch, 90 + index]))
+        pattern = bytearray(image[0x3A000:0x3A019])
+        pattern[1:5] = bytes((mode, 4, octaves, 0))
+        if steps:
+            pattern[9:] = steps
+        stock.mem_write(RAM + 0xFD14, bytes(pattern))
+        stock.mem_write(RAM + 0xF2A4, bytes(pattern))
+        stock.mem_write(RAM + 0x58B, bytes([1, bool(steps)]))  # Arp enable, Pattern enable
+        stock.mem_write(RAM + 0x583, b"\x01")                 # Latch
+        stock.mem_write(RAM + 0x584, bytes([bool(mutate), mutate, 50]))
+        stock.mem_write(RAM + 0x10587, b"\x01")               # Reset the grid
+        stock.mem_write(RAM + 0x1058C, b"\x01")               # Chord is latched
+        call(stock, 0x08016C30)
+        call(stock, 0x08018A78, 4, 0)
+        expected = []
+
+        def event(machine, address, _size, _user):
+            on = int(address == 0x08019628)
+            pitch = machine.reg_read(UC_ARM_REG_R1) & 255
+            velocity = machine.reg_read(UC_ARM_REG_R2) & 255
+            expected.append((pulse, on, pitch, velocity))
+
+        hooks = [stock.hook_add(UC_HOOK_CODE, event, begin=addr, end=addr)
+                 for addr in (0x08019628, 0x080196BC)]
+        try:
+            for pulse in range(241):
+                stock.mem_write(RAM + 0x10534, struct.pack("<I", pulse))
+                call(stock, 0x080174A4)
+        finally:
+            for hook in hooks:
+                stock.hook_del(hook)
+        actual = [tuple(map(int, line.split()))
+                  for line in native("arp-grid", mode, octaves, mutate, steps.hex()).splitlines()]
+        assert actual == expected, (mode, octaves, mutate, steps.hex(), actual, expected)
+    print(f"{len(cases)} Arp event traces match v1.43 notes, velocities and 96 PPQN pulse positions")
+
+
 def check_controller(stock, image, exe):
     def native(*args):
         return subprocess.check_output([str(exe), *map(str, args)], text=True).strip()
@@ -208,6 +287,9 @@ def check_controller(stock, image, exe):
     print(native("host-smoke"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))
+    print(native("pattern-bank"))
+    print(native("pattern-switch"))
+    print(native("freeze-smoke"))
     presets = [bytes.fromhex(p) for p in native("presets").splitlines()]
     for slot, actual in enumerate(presets):
         start = 0x3D000 + slot * 0x200
@@ -240,8 +322,10 @@ def check_controller(stock, image, exe):
         assert len(want) == 38448 and got == want, f"screen dump command {command:#x}"
     print(f"{len(messages) + 5} wire-level SysEx comparisons match v1.43")
     check_host_sessions(stock, pristine, image, native)
+    check_screen_heartbeat(stock, pristine, image, native)
     check_pitch(stock, pristine, native)
     check_repeat_grid(stock, native)
+    check_arp_grid(stock, pristine, image, native)
 
 
 def main():

@@ -1,4 +1,4 @@
-# MPK mini IV v1.43 复刻工程 r2
+# MPK mini IV v1.43 复刻工程 r3
 
 以用户提供的 256 KiB v1.43 镜像为参照，使用 OPEN MPK4 C++ BSP 重写应用，目标硬件为 AT32F405RCT7。默认编译复刻应用，原 BSP 自检示例仍可单独构建。应用代码、打包方式、对照结果和剩余差异见 [RECONSTRUCTION.md](RECONSTRUCTION.md)。
 
@@ -16,7 +16,9 @@ pio run -e mpk4
 
 ## 使用
 
-复刻应用沿用原有的面板入口。按住 **ARP** 可用琴键选择时值、方向和八度，也可以用面板上标有 **PATTERN**、**EDIT**、**SYNC** 的琴键切换 Pattern、打开编辑页或切换时钟。按住 **NOTE REPEAT** 后按时值键可改变 Pad 连击速度。Pattern 编辑用两组 Pad，**View** 可以切换重音、延音和 Ratchet。当前编辑的 Pattern 可以通过 SysEx `0x6B` 读取和替换。
+按住 **ARP** 可用琴键选择时值、方向和八度，也可以用标有 **PATTERN**、**EDIT**、**FREEZE**、**SYNC** 的琴键切换相应功能。Freeze 保留已有的琶音，之后弹的音符按 **FrzCH#** 路由。建议先用 Latch 留住一组音，再打开 Freeze。按住 **NOTE REPEAT** 后按时值键可改变 Pad 连击速度。
+
+Pattern 编辑用两组 Pad，**View** 可以切换重音、延音和 Ratchet。**Patt#** 选择 1–16 号 Pattern，可用编码器确认，也可以在该项高亮时用 Pad 直接触发。播放期间从下一轮 Pattern 开始应用切换。**Save?** 选 **Yes** 并按下编码器保存。当前编辑的 Pattern 步数据也可以通过 SysEx `0x6B` 读取和更新。
 
 DAW、Plugin 和 Software Control 分别走 USB MIDI 线缆 1、2、3，琴键和常规 MIDI 使用线缆 0。宿主脚本可以申请驱动屏幕、设置旋钮标签和读写模式。复刻应用可处理 NKS 模式请求和面板控制消息。预设索引、参数映射和浏览器来自电脑上的宿主软件。
 

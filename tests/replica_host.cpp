@@ -246,6 +246,28 @@ void hostSmoke()
     std::puts("DAW startup, display, Pad routing, transport feedback and NKS controls OK");
 }
 
+void hostHeartbeat()
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    hostCommand(c, 1, 0x1c, {2});
+    hostCommand(c, 1, 0x10, {0, 1, 'D', 'A', 'W'});
+    clear(c);
+
+    for (const auto now : {2000u, 2001u, 4002u, 6003u, 7001u}) {
+        c.advance(now);
+        for (const auto& packet : readUsb(c)) {
+            assert(packet[0] >> 4 == 1);
+            for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
+        }
+        std::puts("|");
+    }
+    assert(!c.view().hostLines);
+    hostCommand(c, 1, 0x1c, {2});
+    assert(c.view().hostLines);
+}
+
 void timingSmoke()
 {
     Controller c;
@@ -288,11 +310,13 @@ void timingSmoke()
     }
     c.receive({0x1f, 0xfc});
     assert(readUsb(c) == ending);
-    c.receive({0x1f, 0xf8});
-    assert(readUsb(c).empty());
-    c.receive({0x13, 0xf2, 2, 0});
     c.receive({0x1f, 0xfb});
+    assert(readUsb(c).empty());
     c.receive({0x1f, 0xf8});
+    assert(readUsb(c) == onset);
+    c.receive({0x1f, 0xfc});
+    assert(readUsb(c) == ending);
+    c.receive({0x13, 0xf2, 2, 0});
     assert(readUsb(c) == onset);
     c.input({InputKind::padOff, 0, 0, 0, 0}, 162);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x08, 0x89, 36, 0}}));
@@ -334,21 +358,147 @@ void patternSmoke()
         {24, {0x09, 0x90, 52, 91}}, {30, {0x08, 0x80, 52, 0}},
         {36, {0x09, 0x90, 52, 91}}, {42, {0x08, 0x80, 52, 0}},
         {48, {0x09, 0x90, 48, 90}}, {72, {0x09, 0x90, 52, 91}},
-        {74, {0x08, 0x80, 48, 0}}, {84, {0x08, 0x80, 52, 0}},
+        {84, {0x08, 0x80, 48, 0}}, {84, {0x08, 0x80, 52, 0}},
         {120, {0x09, 0x90, 52, 91}}, {132, {0x08, 0x80, 52, 0}},
     };
     unsigned at = 0;
     for (unsigned i = 0; i <= 132; ++i) {
         c.advance((i * 260) / 50, i * 260);
         if (i % 4 == 0) c.receive({0x1f, 0xf8});
-        auto events = readUsb(c);
-        if (at < sizeof expected / sizeof expected[0] && i == expected[at].tick) {
-            assert(events.size() == 1 && events[0] == expected[at].packet);
+        for (const auto& event : readUsb(c)) {
+            assert(at < sizeof expected / sizeof expected[0] && i == expected[at].tick);
+            assert(event == expected[at].packet);
             ++at;
-        } else assert(events.empty());
+        }
     }
     assert(at == sizeof expected / sizeof expected[0]);
     std::puts("pattern shortcuts, accent, ratchet, sustain overlap and skipped steps OK");
+}
+
+void patternBankSmoke()
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    PatternBank bank;
+    bank.selected = 15;
+    bank.records[15].saved = 1;
+    bank.records[15].steps[0] = 9;
+    bank.records[8].saved = 1;
+    bank.records[8].steps[0] = 5;
+    c.restorePatterns(bank);
+    assert(c.patternBank().selected == 15 && !c.patternSavePending());
+
+    button(c, Button::arp, true, 0);
+    keyTap(c, 21);
+    button(c, Button::arp, false, 0);
+    turn(c, InputKind::encoder, 0, 5);
+    press(c, Button::bank);
+    assert(c.padRgb(7) == 0xff4c87);
+    c.input({InputKind::padOn, 0, 90, 0, 0}, 0);
+    c.input({InputKind::padOff, 0, 0, 0, 0}, 0);
+    assert(c.patternBank().selected == 8 && c.patternSavePending());
+    hostCommand(c, 0, 0x6b, {3});
+    turn(c, InputKind::encoder, 0, 1);
+    press(c, Button::encoder);
+    turn(c, InputKind::encoder, 0, 1);
+    press(c, Button::encoder);
+    assert(c.patternBank().records[8].steps[0] == 3);
+    assert(c.patternBank().records[15].steps[0] == 9);
+    const auto saved = c.patternBank();
+    c.patternSaveCompleted();
+    assert(!c.patternSavePending());
+
+    Controller rebooted;
+    rebooted.begin(defaults(), 2);
+    rebooted.setUsb(true);
+    rebooted.restorePatterns(saved);
+    assert(rebooted.patternBank().records[8].saved && rebooted.patternBank().selected == 8);
+    hostCommand(rebooted, 0, 0x6b);
+    const auto reply = readUsb(rebooted);
+    assert(reply[2][2] == 3 && reply[2][3] == 1);
+    std::puts("Pattern 16-slot restore, bank selection, save snapshot and load OK");
+}
+
+void freezeSmoke()
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 4);
+    keyTap(c, 24);
+    button(c, Button::arp, false, 0);
+    press(c, Button::arp);
+    press(c, Button::latch);
+    c.input({InputKind::keyOn, 0, 90, 0, 0}, 0);
+    c.input({InputKind::keyOn, 4, 90, 0, 0}, 0);
+    c.input({InputKind::keyOff, 0, 0, 0, 0}, 0);
+    c.input({InputKind::keyOff, 4, 0, 0, 0}, 0);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 23);
+    button(c, Button::arp, false, 0);
+    clear(c);
+    c.input({InputKind::keyOn, 0, 91, 0, 0}, 0);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x91, 48, 91}}));
+    c.receive({0x1f, 0xfa});
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x90, 48, 90}}));
+    c.receive({0x1f, 0xf8});
+    assert(readUsb(c).empty());
+    c.input({InputKind::keyOff, 0, 0, 0, 0}, 0);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x08, 0x81, 48, 0}}));
+    c.receive({0x1f, 0xfc});
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x08, 0x80, 48, 0}}));
+
+    c.input({InputKind::keyOn, 7, 92, 0, 0}, 0);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x91, 55, 92}}));
+    button(c, Button::arp, true, 0);
+    keyTap(c, 23);
+    button(c, Button::arp, false, 0);
+    c.input({InputKind::keyOff, 7, 0, 0, 0}, 0);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x08, 0x81, 55, 0}}));
+    c.receive({0x1f, 0xf8});
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x90, 48, 90}}));
+    std::puts("Freeze capture, simultaneous equal pitches on two channels and release OK");
+}
+
+void patternSwitch()
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    PatternBank bank;
+    bank.records[0].division = bank.records[1].division = 4;
+    bank.records[0].length = bank.records[1].length = 8;
+    bank.records[0].saved = bank.records[1].saved = 1;
+    bank.records[1].steps.fill(3);
+    c.restorePatterns(bank);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 20);
+    keyTap(c, 21);
+    button(c, Button::arp, false, 0);
+    turn(c, InputKind::encoder, 0, 5);
+    press(c, Button::arp);
+    press(c, Button::latch);
+    keyTap(c, 0);
+    clear(c);
+    unsigned notes = 0;
+    for (unsigned pulse = 0; pulse <= 240; ++pulse) {
+        const unsigned tick = (pulse * 31250 + 119) / 120;
+        c.advance(tick / 50, tick);
+        if (pulse == 31) {
+            c.input({InputKind::padOn, 1, 100, 0, 0}, tick / 50);
+            c.input({InputKind::padOff, 1, 0, 0, 0}, tick / 50);
+        }
+        for (const auto& packet : readUsb(c)) {
+            if (packet[0] != 0x09) continue;
+            assert(pulse == 24 * notes && packet[2] == 48);
+            assert(packet[3] == (pulse < 192 ? 90 : 100));
+            ++notes;
+        }
+    }
+    assert(notes == 11 && c.patternBank().selected == 1);
+    std::puts("Pattern selected mid-loop takes effect at the next loop boundary");
 }
 
 void repeatGrid(Byte division, Byte swing)
@@ -379,6 +529,44 @@ void repeatGrid(Byte division, Byte swing)
     }
     std::puts("");
     assert(edges == 5);
+}
+
+void arpGrid(Byte mode, Byte octaves, Byte mutate, const std::vector<Byte>& pattern)
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    button(c, Button::arp, true, 0);
+    keyTap(c, 4);
+    keyTap(c, 8 + mode);
+    keyTap(c, 15 + octaves);
+    if (!pattern.empty()) keyTap(c, 20);
+    if (mutate) keyTap(c, 22);
+    button(c, Button::arp, false, 0);
+    if (mutate) {
+        button(c, Button::shift, true, 0);
+        press(c, Button::arp);
+        button(c, Button::shift, false, 0);
+        turn(c, InputKind::encoder, 0, 11);
+        press(c, Button::encoder);
+        turn(c, InputKind::encoder, 0, static_cast<int>(mutate) - 50);
+        press(c, Button::daw);
+    }
+    if (!pattern.empty()) hostCommand(c, 0, 0x6b, pattern);
+    press(c, Button::latch);
+    press(c, Button::arp);
+    c.input({InputKind::keyOn, 4, 91, 0, 0}, 0);
+    c.input({InputKind::keyOn, 0, 90, 0, 0}, 0);
+    c.input({InputKind::keyOn, 7, 92, 0, 0}, 0);
+    clear(c);
+    for (unsigned pulse = 0; pulse <= 240; ++pulse) {
+        const unsigned tick = (pulse * 31250 + 119) / 120;
+        c.advance(tick / 50, tick);
+        for (const auto& packet : readUsb(c)) {
+            if (packet[0] != 0x09 && packet[0] != 0x08) continue;
+            std::printf("%u %u %u %u\n", pulse, packet[0] == 0x09, unsigned(packet[2]), unsigned(packet[3]));
+        }
+    }
 }
 
 // Exercise the physical menu paths and capture the MIDI notes for each key.
@@ -434,11 +622,19 @@ int main(int argc, char** argv)
     const std::string_view command = argv[1];
     if (command == "smoke") smoke();
     if (command == "host-smoke") hostSmoke();
+    if (command == "host-heartbeat") hostHeartbeat();
     if (command == "timing-smoke") timingSmoke();
     if (command == "pattern-smoke") patternSmoke();
+    if (command == "pattern-bank") patternBankSmoke();
+    if (command == "pattern-switch") patternSwitch();
+    if (command == "freeze-smoke") freezeSmoke();
     if (command == "repeat-grid") {
         assert(argc == 4);
         repeatGrid(std::atoi(argv[2]), std::atoi(argv[3]));
+    }
+    if (command == "arp-grid") {
+        assert(argc == 6);
+        arpGrid(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), parseHex(argv[5]));
     }
     if (command == "pitch") {
         assert(argc == 7);

@@ -17,10 +17,13 @@ using namespace mpk4;
 using namespace mpk4::stock;
 
 constexpr unsigned selectedSlot = programCount;
+constexpr unsigned patternsSlot = selectedSlot + 1;
+static_assert(patternsSlot < STORAGE_SLOTS && sizeof(PatternBank) <= STORAGE_PART_BYTES);
 Controller controller;
 ScreenDump screenDump;
 Controller::Presets presets;
 Program pendingProgram;
+PatternBank pendingPatterns;
 Byte pendingSelection;
 unsigned flashSelection;
 int saving = -1;
@@ -53,13 +56,36 @@ unsigned readSelection()
     return selected;
 }
 
+void readPatterns()
+{
+    PatternBank bank;
+    if (storage_read(patternsSlot, &bank, sizeof bank) != sizeof bank) {
+        bank = {};
+        constexpr auto primary = 0x0803a000u;
+        constexpr auto mirror = 0x08039800u;
+        for (const auto area : {primary, mirror}) {
+            const auto* flash = reinterpret_cast<const Byte*>(area);
+            if (flash[0x7ff] != 0x5a) continue;
+            for (unsigned slot = 0; slot < bank.records.size(); ++slot)
+                __builtin_memcpy(&bank.records[slot], flash + 0x80 * slot, sizeof(Pattern));
+            break;
+        }
+        const auto* journal = reinterpret_cast<const Byte*>(0x08039000);
+        for (unsigned i = 0; i < 0x800 && journal[i] < bank.records.size(); ++i) bank.selected = journal[i];
+    }
+    controller.restorePatterns(bank);
+}
+
 void serviceStorage()
 {
     storage_poll(inputs_idle_ms() >= 25);
     if (storage_busy()) return;
     if (saving >= 0) {
         if (storage_last() == STORAGE_OK) {
-            if (saving == selectedSlot) flashSelection = pendingSelection;
+            if (saving == patternsSlot) {
+                const auto& bank = controller.patternBank();
+                if (__builtin_memcmp(&bank, &pendingPatterns, sizeof bank) == 0) controller.patternSaveCompleted();
+            } else if (saving == selectedSlot) flashSelection = pendingSelection;
             else if (pendingProgram.bytes == controller.preset(saving).bytes) controller.saveStarted(saving);
         }
         saving = -1;
@@ -72,6 +98,9 @@ void serviceStorage()
     } else if (controller.selected() != flashSelection) {
         pendingSelection = static_cast<Byte>(controller.selected());
         if (storage_write(selectedSlot, &pendingSelection, 1) == STORAGE_OK) saving = selectedSlot;
+    } else if (controller.patternSavePending()) {
+        pendingPatterns = controller.patternBank();
+        if (storage_write(patternsSlot, &pendingPatterns, sizeof pendingPatterns) == STORAGE_OK) saving = patternsSlot;
     }
 }
 
@@ -85,6 +114,7 @@ int main()
     readPresets();
     flashSelection = readSelection();
     controller.begin(presets, flashSelection);
+    readPatterns();
     for (unsigned i = 0; i < 3; ++i) controller.setCurve(i, Controls::keyCurve(i));
     controller.initPedal(Controls::pedalPinHigh());
     controller.setSerial(Board::serial());
