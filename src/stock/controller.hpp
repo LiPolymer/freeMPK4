@@ -32,6 +32,11 @@ struct HostLine {
     Rgb565 foreground = 0xffff, background = 0;
     Byte font = 0, alignment = 0, paintOrder = 0;
     std::uint32_t updatedAt = 0;
+
+    int scale() const { return font >= 2 ? 2 : 1; }
+    int height() const { return font >= 2 ? 24 : 16; }
+    int textHeight() const { return 7 * scale(); }
+    int textTop(int row) const { return row * height() + (height() - textHeight()) / 2; }
 };
 
 struct HostParameter {
@@ -180,7 +185,7 @@ private:
     void hostFeedback(unsigned cable, const UsbMidiPacket& packet);
     void screenStatus(unsigned cable, Byte profile);
     void screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size);
-    HostLine& touchHostLine(unsigned profile, unsigned row);
+    void paintHostLine(unsigned profile, unsigned row);
     void clearHostDisplay(unsigned profile);
     void refreshScreen();
     void notifyProgramChange();

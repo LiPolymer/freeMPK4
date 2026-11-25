@@ -14,7 +14,8 @@ namespace {
 constexpr Byte midiStart = 0xf0;
 constexpr Byte midiEnd = 0xf7;
 constexpr unsigned dinCable = 4;
-constexpr unsigned profileForCable[] = {0, 1, 0, 2};
+constexpr unsigned dawProfile = 1;
+constexpr unsigned profileForCable[] = {0, dawProfile, 0, 2};
 constexpr unsigned programForProfile[] = {1, 0, 15};
 
 bool isEnd(unsigned cin) { return cin >= 5 && cin <= 7; }
@@ -121,20 +122,26 @@ void Controller::refreshScreen()
     screenActivity_ = screenPing_ = clockTime_;
 }
 
-HostLine& Controller::touchHostLine(unsigned profile, unsigned row)
+void Controller::paintHostLine(unsigned profile, unsigned row)
 {
     auto& rows = hostLines_[profile];
     auto& line = rows[row];
     const auto previous = line.paintOrder;
+    const int top = row * line.height();
+    const int bottom = top + line.height();
     Byte end = 0;
-    // Keep ranks 1–5 contiguous, with the newest paint drawn last on overlap.
-    for (auto& entry : rows) {
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        auto& entry = rows[i];
         end = std::max(end, entry.paintOrder);
         if (previous && entry.paintOrder > previous) --entry.paintOrder;
+        if (profile == dawProfile || i == row || !entry.text[0]) continue;
+        const int oldTextTop = entry.textTop(i);
+        // Mixed 16/24 px rows can cut across a glyph. Retire the entire
+        // old label so the exposed pixels cannot show up on this or a later frame.
+        if (top < oldTextTop + entry.textHeight() && oldTextTop < bottom) entry.text.fill(0);
     }
     line.paintOrder = end + (previous == 0);
     line.updatedAt = now_;
-    return line;
 }
 
 void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size)
@@ -223,9 +230,10 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
-            auto& line = touchHostLine(profile, payload[1]);
+            auto& line = hostLines_[profile][payload[1]];
             line.font = payload[0];
             replaceHostText(line.text, payload + 2, size - 2);
+            paintHostLine(profile, payload[1]);
             hostLabelRow_[profile] = payload[1];
             if (cable == activeHostCable()) {
                 if (!line.text[0]) parameterExpires_ = now_;
@@ -237,10 +245,11 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         if (cable && size == 2 && payload[0] < 5) {
             const auto colour = palette[payload[1]];
             constexpr std::uint32_t darkText[] = {0x33133108, 0x00000033, 0x05e02e00, 0x00866006};
-            auto& line = touchHostLine(profile, payload[0]);
+            auto& line = hostLines_[profile][payload[0]];
             line.foreground = (darkText[payload[1] / 32] >> (payload[1] % 32)) & 1 ? 0 : 0xffff;
             line.background = rgb565(colour >> 16, colour >> 8, colour);
             line.alignment = 1;
+            paintHostLine(profile, payload[0]);
             if (cable == activeHostCable()) refreshScreen();
         }
         break;
@@ -262,19 +271,21 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     }
     case 0x14:
         if (cable && size == 9 && payload[0] <= 4 && payload[1] < 5 && payload[2] < 3) {
-            auto& line = touchHostLine(profile, payload[1]);
+            auto& line = hostLines_[profile][payload[1]];
             line.font = payload[0];
             line.alignment = payload[2];
             line.foreground = packed565(payload + 3);
             line.background = packed565(payload + 6);
+            paintHostLine(profile, payload[1]);
             if (cable == activeHostCable()) refreshScreen();
         }
         break;
     case 0x15:
         if (cable && size == 2 && payload[0] < 5 && payload[1] < 2) {
-            auto& line = touchHostLine(profile, payload[0]);
+            auto& line = hostLines_[profile][payload[0]];
             line.text.fill(0);
             line.font = 2 * payload[1];
+            paintHostLine(profile, payload[0]);
             if (cable == activeHostCable()) {
                 parameterExpires_ = now_;
                 refreshScreen();

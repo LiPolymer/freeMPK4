@@ -555,6 +555,56 @@ void hostRowClear()
     std::puts("SIC and NKS row replacement, erase, layering, popup and session reset OK");
 }
 
+void hostMixedRows()
+{
+    for (const unsigned cable : {2u, 3u}) {
+        Controller c;
+        c.begin(defaults(), cable == 2 ? 1 : 15);
+        c.setUsb(true);
+        hostCommand(c, cable, 0x1c, {static_cast<Byte>(cable == 2 ? 1 : 3)});
+        hostCommand(c, cable, 0x14, {2, 0, 1, 0, 0, 0, 31, 63, 31});
+        hostCommand(c, cable, 0x10, {2, 0, 'G', 'L', 'A', 'D', 'E'});
+        hostCommand(c, cable, 0x10, {2, 1, 'H', 'i', 'g', 'h', ' ', 'S', 't', 'r', 'i', 'n', 'g', 's'});
+        hostCommand(c, cable, 0x14, {0, 3, 1, 31, 63, 31, 0, 0, 0});
+        hostCommand(c, cable, 0x15, {3, 0});
+        drawPanel(c.view());
+        const auto blankFooter = frame;
+
+        const std::vector<Byte> page{0, 3, 'P', 'a', 'g', 'e', ' ', '1', '/', '3'};
+        hostCommand(c, cable, 0x10, page);
+        drawPanel(c.view());
+        const auto pageFooter = frame;
+        assert(pageFooter != blankFooter);
+
+        const std::vector<Byte> previous{2, 2, 'P', 'R', 'E', 'V', 'I', 'O', 'U', 'S', ' ', 'P', 'A', 'G', 'E'};
+        for (const bool clearOnly : {false, true}) {
+            hostCommand(c, cable, 0x10, previous);
+            drawPanel(c.view());
+            constexpr unsigned tail = 64 * Display::width;
+            assert(!std::equal(frame.begin() + tail, frame.end(), blankFooter.begin() + tail));
+
+            if (clearOnly) hostCommand(c, cable, 0x15, {3, 0});
+            else hostCommand(c, cable, 0x10, page);
+            drawPanel(c.view());
+            assert(frame == (clearOnly ? blankFooter : pageFooter));
+
+            // A later update that moves the overlapping row must not reveal the old label.
+            hostCommand(c, cable, 0x15, {3, 1});
+            drawPanel(c.view());
+            assert(frame == blankFooter);
+        }
+
+        // The inverse transition also clears a clipped small row at the bottom edge.
+        hostCommand(c, cable, 0x10, {0, 4, 'L', 'A', 'S', 'T'});
+        drawPanel(c.view());
+        assert(frame != blankFooter);
+        hostCommand(c, cable, 0x15, {2, 1});
+        drawPanel(c.view());
+        assert(frame == blankFooter);
+    }
+    std::puts("SIC and NKS mixed 16/24 px rows no longer leave clipped text or resurrect it");
+}
+
 void buttonLights()
 {
     Controller c;
@@ -1208,6 +1258,7 @@ int main(int argc, char** argv)
     if (command == "host-knob-handoff") hostKnobHandoff();
     if (command == "panel-smoke") panelSmoke();
     if (command == "host-row-clear") hostRowClear();
+    if (command == "host-mixed-rows") hostMixedRows();
     if (command == "button-lights") buttonLights();
     if (command == "startup-lights") startupLights();
     if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));

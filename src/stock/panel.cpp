@@ -136,8 +136,7 @@ void drawPanel(const View& view)
             for (unsigned paint = 0; paint < countRows; ++paint) {
                 const int i = order[paint];
                 const auto& row = (*view.hostLines)[i];
-                const int scale = row.font >= 2 ? 2 : 1;
-                const int rowHeight = scale == 1 ? 16 : 24;
+                const int scale = row.scale();
                 const auto count = static_cast<int>(std::strlen(row.text.data()));
                 const int width = count * 6 * scale;
                 const auto elapsed = view.now - row.updatedAt;
@@ -149,8 +148,8 @@ void drawPanel(const View& view)
                     x = phase >= 1500 ? -static_cast<int>((phase - 1500) / 100 + 1) : 0;
                 } else if (row.alignment == 1) x = (Display::width - width) / 2;
                 else if (row.alignment == 2) x = Display::width - width - 2;
-                canvas.fillRect(0, i * rowHeight, Display::width, rowHeight, row.background);
-                text(canvas, x, i * rowHeight + (rowHeight - 7 * scale) / 2, scale, row.foreground, row.text.data(), count);
+                canvas.fillRect(0, i * row.height(), Display::width, row.height(), row.background);
+                text(canvas, x, row.textTop(i), scale, row.foreground, row.text.data(), count);
             }
             return;
         }

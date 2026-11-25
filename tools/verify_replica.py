@@ -336,6 +336,7 @@ def check_controller(stock, image, exe):
     print(native("global-effects"))
     print(native("panel-smoke"))
     print(native("host-row-clear"))
+    print(native("host-mixed-rows"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))
     print(native("pattern-bank"))
