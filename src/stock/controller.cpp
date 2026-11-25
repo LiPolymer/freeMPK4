@@ -26,6 +26,7 @@ enum ArpField : unsigned {
     arpMutationField, arpRandomField, arpClockField, arpGateField, arpFreezeField, arpFreezeChannelField,
     arpLatchField, arpFieldCount
 };
+constexpr unsigned globalTempoField = 4;
 constexpr unsigned divisionTicks[] = {96, 64, 48, 32, 24, 16, 12, 8};
 constexpr unsigned pulsesPerQuarter = 96;
 constexpr unsigned pulsePeriodNumerator = 60u * 50000 * 256 / pulsesPerQuarter;
@@ -552,29 +553,8 @@ void Controller::shiftPad(unsigned index)
 void Controller::knob(unsigned index, int delta)
 {
     if (!delta) return;
-    if (arpHeld_) {
-        arpHoldUsed_ = true;
-        if (index == 7) setTempo(tempo_ + delta);
-        else {
-            constexpr unsigned fields[] = {arpDivisionField, arpSwingField, arpModeField, arpOctavesField,
-                arpLatchField, arpClockField, arpGateField};
-            if (screen_ == Screen::arp) field_ = fields[index];
-            Byte* values[] = {&arpDiv_, &arpSwing_, &arpMode_, &arpOct_, &latch_, &extClock_, &arpGate_};
-            const int min[] = {0, 50, 0, 0, 0, 0, 10};
-            const int max[] = {7, 75, 6, 3, 1, 1, 99};
-            const auto value = static_cast<Byte>(std::clamp(*values[index] + delta, min[index], max[index]));
-            if (index == 5) {
-                setClockSource(value);
-                if (screen_ == Screen::arp) { field_ = arpClockField; editing_ = false; }
-                return;
-            }
-            if (*values[index] == value) return;
-            *values[index] = value;
-            if (index == 4 && !latch_) { setFreeze(false); arpKeys_ = keys_; }
-            arpSequenceDirty_ = true;
-            if (index <= 1) resetArpStep();
-            if (index == 1) resetRepeatStep();
-        }
+    if (arpHeld_ || screen_ == Screen::arp || screen_ == Screen::global) {
+        adjustArpKnob(index, delta);
         return;
     }
     if (screen_ == Screen::program || screen_ == Screen::knob) {
@@ -595,6 +575,37 @@ void Controller::knob(unsigned index, int delta)
     if (route >= 1 && route <= 3) send(route, 0xb0, config.cc, data);
     lastKnob_ = index;
     parameterExpires_ = now_ + 1500;
+}
+
+void Controller::adjustArpKnob(unsigned index, int delta)
+{
+    // Stock accumulates 2-degree steps and restarts the count on reversal.
+    if (shift_) delta = delta > 0 ? delta / 4 : -((-delta + 3) / 4);
+    if (!delta) return;
+    if (arpKnobTravel_ && (arpKnobTravel_ < 0) != (delta < 0)) {
+        arpKnobTravel_ = delta < 0 ? -1 : 0;
+        return;
+    }
+    arpKnobTravel_ += delta;
+    constexpr int thresholds[] = {11, 6, 11, 11, 11, 11, 4, 4};
+    const auto threshold = thresholds[index];
+    if (arpKnobTravel_ < threshold && arpKnobTravel_ > -threshold) return;
+    arpKnobTravel_ = 0;
+    const int step = delta > 0 ? 1 : -1;
+    const bool tempo = index == 7;
+    const auto screen = tempo ? Screen::global : Screen::arp;
+    constexpr unsigned fields[] = {arpDivisionField, arpSwingField, arpModeField, arpOctavesField,
+        arpLatchField, arpClockField, arpGateField, globalTempoField};
+
+    const auto target = setting(screen, fields[index]);
+    const int value = target.value ? *target.value : static_cast<int>(tempo_);
+    // K8 selects Global / Tempo even if it has hit the tempo limit.
+    if (!tempo && std::clamp(value + step, target.minimum, target.maximum) == value) return;
+    screen_ = screen;
+    field_ = fields[index];
+    editing_ = true;
+    if (arpHeld_) arpHoldUsed_ = true;
+    adjustSetting(target, step);
 }
 
 void Controller::changeOctave(int delta)
@@ -669,7 +680,8 @@ void Controller::button(unsigned index, bool down)
                 if (arp) setArp(!arp_);
                 else setRepeat(!repeat_);
             }
-            if (temporaryMenu_ && (screen_ == menu || (!arp && screen_ == Screen::arp))) show(Screen::home);
+            if (temporaryMenu_ && (screen_ == menu || screen_ == Screen::arp ||
+                (arp && screen_ == Screen::global))) show(Screen::home);
         }
         return;
     }
@@ -768,6 +780,7 @@ void Controller::show(Screen screen)
 {
     screen_ = screen;
     temporaryMenu_ = false;
+    arpKnobTravel_ = 0;
     field_ = 0;
     editing_ = false;
     if (screen == Screen::load || screen == Screen::save)
@@ -790,15 +803,15 @@ unsigned Controller::settingCount() const
     }
 }
 
-Controller::Setting Controller::setting(unsigned field) const
+Controller::Setting Controller::setting(Screen screen, unsigned field) const
 {
     const auto& p = current_.bytes;
-    switch (screen_) {
+    switch (screen) {
     case Screen::global: {
         const Setting options[] = {
             {"MidiCh", &p[0x10], 0, 15, 1, nullptr}, {"PadCh", &p[0x11], 0, 15, 1, nullptr},
             {"Oct", &octave_, 0, 8, -4, nullptr}, {"KTrns", &transpose_, -12, 12, 0, nullptr},
-            {"Tempo", nullptr, 30, 300, 0, nullptr}, {"Sust", &pedalSetting_, 0, 1, 0, onOff},
+            {"Tempo", nullptr, 30, 240, 0, nullptr}, {"Sust", &pedalSetting_, 0, 1, 0, onOff},
             {"Toggle", &p[0x17], 0, 1, 0, toggleModes}, {"KbdCrv", &keyCurve_, 0, 2, 0, curves},
             {"DINsrc", &dinSrc_, 0, 1, 0, dinModes}, {"Aft", &p[0x15], 0, 2, 0, pressureModes},
         };
@@ -882,7 +895,13 @@ void Controller::adjust(int delta)
         field_ = static_cast<unsigned>(std::clamp(static_cast<int>(field_) + delta, 0, static_cast<int>(count) - 1));
         return;
     }
-    const auto s = setting(field_);
+    adjustSetting(setting(screen_, field_), delta);
+}
+
+void Controller::adjustSetting(const Setting& s, int delta)
+{
+    // The stock Global encoder only guards PadCh in DAW and Plugin.
+    if (screen_ == Screen::global && s.value == &current_.bytes[0x11] && selected_ < 2) return;
     const int value = s.value == &pattern_.length ? (delta > 0 ? 16 : 8) :
         std::clamp(settingValue(s.value, s.minimum, tempo_) + delta, s.minimum, s.maximum);
     if (!s.value) { setTempo(value); return; }
@@ -891,7 +910,8 @@ void Controller::adjust(int delta)
     if (s.value == &freeze_) { setFreeze(value); return; }
     if (s.value == &octave_) { changeOctave(value - octave_); return; }
     if (s.value == &extClock_) { setClockSource(value); return; }
-    if (s.value == &current_.bytes[0x10] || s.value == &dinSrc_) silence();
+    if (s.value == &current_.bytes[0x10] || s.value == &current_.bytes[0x11] ||
+        s.value == &dinSrc_) silence();
     *const_cast<Byte*>(s.value) = static_cast<Byte>(value & 127);
     if (s.value == &keyCurve_) current_.bytes[0x1c] = keyCurve_;
     if (s.value == &pedalSetting_) pedalPolarity_ = value == 0;
@@ -923,7 +943,7 @@ void Controller::enter()
         patternSave_ = 0;
         editing_ = false;
     }
-    else if (settingCount() && (screen_ != Screen::global || editable())) editing_ = !editing_;
+    else if (settingCount()) editing_ = !editing_;
 }
 
 int Controller::hostProfile() const
@@ -939,9 +959,9 @@ View Controller::view() const
     constexpr const char* titles[] = {"", "Load Program", "Save To", "Program Edit", "Pad Edit", "Knob Edit",
         "Global", "Arp Setup", "Note Repeat", "Chord Setup", "Scale Setup", "Pattern Edit"};
     const auto options = settingCount();
-    const auto s = options ? setting(field_) : Setting{};
-    const char* previous = options && field_ ? setting(field_ - 1).label : nullptr;
-    const char* next = field_ + 1 < options ? setting(field_ + 1).label : nullptr;
+    const auto s = options ? setting(screen_, field_) : Setting{};
+    const char* previous = options && field_ ? setting(screen_, field_ - 1).label : nullptr;
+    const char* next = field_ + 1 < options ? setting(screen_, field_ + 1).label : nullptr;
     const auto value = options ? settingValue(s.value, s.minimum, tempo_) : 0;
     const char* choice = s.choices ? s.choices[std::clamp(value, s.minimum, s.maximum)] : nullptr;
     if (s.value == &patternSave_) choice = patternSave_ ? "Yes" : "No";

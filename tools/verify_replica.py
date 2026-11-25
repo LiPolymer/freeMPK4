@@ -13,6 +13,7 @@ from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
 from unicorn.arm_const import (
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+    UC_ARM_REG_R5, UC_ARM_REG_R6,
 )
 
 import mkimage
@@ -305,6 +306,7 @@ def check_controller(stock, image, exe):
     pristine = bytes(stock.mem_read(RAM, 0x18000))
     check_button_lights(stock, pristine, native)
     check_startup_lights(stock, pristine, image, native)
+    check_menu_controls(stock, pristine, image, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
     messages += [vendor_message(0x6E, i) for i in range(8)]
@@ -468,6 +470,101 @@ def check_startup_lights(stock, pristine, image, native):
     for i, (got, want) in enumerate(zip(actual, expected)):
         assert got == want, (i, got, want)
     print("Pre-preset LEDs and 48 load/press/release frames match v1.43 on all 42 channels at 32 PWM levels")
+
+
+def check_menu_controls(stock, pristine, image, native):
+    screen = RAM + 0x105E0
+    edit = RAM + 0x105E4
+    field = RAM + 0x105E5
+    arp_held = RAM + 0x10574
+    current = RAM + 0xF900
+    bpm = RAM + 0x1054E
+    values = {1: 0xFD15, 2: 0xFD16, 3: 0xFD17, 4: 0xFD18, 5: 0x584,
+              8: 0x587, 9: 0x588, 12: 0x58B}
+
+    def put(address, value):
+        stock.mem_write(address, bytes([value]))
+
+    def get(address):
+        return stock.mem_read(address, 1)[0]
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def knob_event(machine, _address, _size, _user):
+        current_knob = get(machine.reg_read(UC_ARM_REG_R6))
+        # Supply the two-degree BSP step as a post-ADC angle. Let the actual
+        # firmware accumulate movement and dispatch each parameter update.
+        machine.reg_write(UC_ARM_REG_R5, (2 * delta) & 0xffffffff)
+        machine.reg_write(UC_ARM_REG_PC, 0x080209AF if current_knob == knob else 0x08021307)
+
+    def reset(slot):
+        stock.mem_write(RAM, pristine)
+        start = 0x3D000 + slot * 512
+        stock.mem_write(current, image[start:start + 275])
+        put(RAM + 0x105CC, slot)
+        put(RAM + 0x105B2, 1)
+        put(RAM + 0x105AA, 0)
+        put(screen, 4)
+        put(RAM + 0x57A, 4)
+        stock.mem_write(bpm, struct.pack("<H", 120))
+
+    def read_native(*args):
+        return [tuple(map(int, line.split())) for line in native(*args).splitlines()]
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x08012024, 0x080215F0, 0x08021340)]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, knob_event, begin=0x080207D8, end=0x080207D8))
+    try:
+        for slot in (0, 1, 2, 15):
+            reset(slot)
+            put(RAM + 0x1057A, 1)
+            call(stock, 0x0801F87A, 16)  # Shift + Loop
+            put(RAM + 0x1057A, 0)
+            assert get(screen) == 20
+            expected = []
+            for address, bias in ((current + 0x10, 1), (current + 0x11, 1), (RAM + 0x57A, -4)):
+                call(stock, 0x0801F87A, 14)  # Encoder press
+                pressed = get(edit)
+                call(stock, 0x08022640, 1)  # Encoder step
+                call(stock, 0x0801F87A, 14)
+                expected.append((pressed, get(address) + bias, get(edit)))
+                call(stock, 0x08022640, 1)
+            assert read_native("global-menu", slot) == expected, slot
+
+        for held in (0, 1):
+            for decreasing in (0, 1):
+                for reverse in (0, 1):
+                    for knob in range(8):
+                        reset(0)
+                        put(screen, 15)
+                        put(field, 5)
+                        put(edit, 0)
+                        put(arp_held, held)
+                        put(RAM + 0x105A4, 0)
+                        initial = (decreasing, 2 + decreasing, decreasing, decreasing, 0,
+                                   decreasing, 50 + decreasing, decreasing)
+                        for address, value in zip(values.values(), initial):
+                            put(RAM + address, value)
+                        put(bpm, 120 + decreasing)
+                        direction = -1 if decreasing else 1
+                        if reverse:
+                            delta = -direction
+                            call(stock, 0x080207A4)
+                        delta = direction
+                        expected = []
+                        for _ in range(13):
+                            call(stock, 0x080207A4)
+                            page, cursor = get(screen), get(field)
+                            value = get(bpm if page == 20 else RAM + values[cursor])
+                            expected.append((page, cursor, get(edit), value))
+                        actual = read_native("arp-knob", knob, held, decreasing, reverse)
+                        assert actual == expected, (knob, held, decreasing, reverse, actual, expected)
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_write(RAM, pristine)
+    print("Global encoder in 4 profiles and 64 Arp knob traces match v1.43 menu and parameter state")
 
 
 def main():

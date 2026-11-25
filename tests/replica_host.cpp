@@ -345,7 +345,7 @@ void panelSmoke()
         button(c, Button::arp, true, time);
         keyTap(c, 24, time);
         assert(std::string_view(c.view().parameter) == "Clock" && !c.view().external);
-        turn(c, InputKind::knob, 5, 1, time);
+        turn(c, InputKind::knob, 5, 11, time);
         assert(c.view().external && std::string_view(c.view().displayValue) == "Ext");
         c.advance(time + 600);
         button(c, Button::arp, false, time + 600);
@@ -443,6 +443,85 @@ void startupLights()
     }
 }
 
+void globalMenu(unsigned slot)
+{
+    Controller c;
+    c.begin(defaults(), slot);
+    c.setUsb(true);
+    button(c, Button::shift, true, 0);
+    press(c, Button::loop);
+    button(c, Button::shift, false, 0);
+    assert(std::string_view(c.view().title) == "Global");
+    for (const auto label : {"MidiCh", "PadCh", "Oct"}) {
+        assert(std::string_view(c.view().parameter) == label && !c.view().editing);
+        button(c, Button::encoder, true, 10);
+        const auto pressed = c.view().editing;
+        button(c, Button::encoder, false, 20);
+        assert(c.view().editing == pressed);
+        turn(c, InputKind::encoder, 0, 1, 30);
+        press(c, Button::encoder, 40);
+        std::printf("%d %d %d\n", pressed, c.view().value, c.view().editing);
+        turn(c, InputKind::encoder, 0, 1, 50);
+    }
+    press(c, Button::daw, 60);
+    assert(c.view().title[0] == 0 && c.selected() == slot);
+}
+
+void arpKnob(unsigned index, bool held, bool decreasing, bool reverse)
+{
+    Controller c;
+    c.begin(defaults(), 0);
+    c.setUsb(true);
+    clear(c);
+    if (decreasing) {
+        button(c, Button::arp, true, 0);
+        for (unsigned i = 0; i < 8; ++i) turn(c, InputKind::knob, i, 11);
+        button(c, Button::arp, false, 0);
+    }
+    if (!held) button(c, Button::shift, true, 0);
+    button(c, Button::arp, true, 0);
+    if (!held) {
+        button(c, Button::arp, false, 0);
+        button(c, Button::shift, false, 0);
+    }
+    constexpr const char* labels[] = {"Enable", "Mode", "Div", "Oct", "Swing", "Mutate",
+        "Mut%", "Rnd%", "Clock", "Gate", "Freeze", "FrzCH#", "Latch"};
+    constexpr unsigned startingField = 5;
+    turn(c, InputKind::encoder, 0, startingField);
+    const auto arpLamp = c.buttonLight(Button::arp);
+    assert(c.view().title == std::string_view("Arp Setup") && !c.view().editing);
+    clear(c);
+    if (reverse) turn(c, InputKind::knob, index, decreasing ? 1 : -1);
+    for (unsigned i = 0; i < 13; ++i) {
+        turn(c, InputKind::knob, index, decreasing ? -1 : 1);
+        const auto view = c.view();
+        const bool global = std::string_view(view.title) == "Global";
+        int field = 4;
+        if (!global) {
+            const auto position = std::find(std::begin(labels), std::end(labels), std::string_view(view.parameter));
+            assert(position != std::end(labels));
+            field = position - std::begin(labels);
+        }
+        int value = view.value;
+        if (field == 3 && !global) --value; // Octaves are zero based on the wire.
+        if (field == 4 && !global) value -= 50;
+        std::printf("%d %d %d %d\n", global ? 20 : 15, field, view.editing, value);
+    }
+    assert(readUsb(c).empty() && !c.dinOutput()); // Local edits do not send ordinary knob CC.
+    if (held) {
+        button(c, Button::arp, false, 80);
+        assert(!c.view().title[0] && c.buttonLight(Button::arp) == arpLamp);
+    } else {
+        assert(c.view().title[0]);
+        press(c, Button::daw, 80);
+        assert(!c.view().title[0] && c.selected() == 0);
+    }
+    clear(c);
+    turn(c, InputKind::knob, index, 1, 90);
+    const auto packets = readUsb(c);
+    assert(packets.size() == 1 && (packets[0][0] & 15) == 0x0b && packets[0][2] == 24 + index);
+}
+
 void hostHeartbeat()
 {
     Controller c;
@@ -472,9 +551,9 @@ void timingSmoke()
     c.setUsb(true);
     button(c, Button::arp, true, 0);
     keyTap(c, 4);
-    turn(c, InputKind::knob, 5, 1);
-    turn(c, InputKind::knob, 1, 15);
-    turn(c, InputKind::knob, 2, 6);
+    turn(c, InputKind::knob, 5, 11);
+    for (int i = 0; i < 15; ++i) turn(c, InputKind::knob, 1, 6);
+    for (int i = 0; i < 6; ++i) turn(c, InputKind::knob, 2, 11);
     button(c, Button::arp, false, 0);
     button(c, Button::noteRepeat, true, 0);
     keyTap(c, 4);
@@ -705,7 +784,7 @@ void repeatGrid(Byte division, Byte swing)
     c.setUsb(true);
     button(c, Button::arp, true, 0);
     keyTap(c, 24);
-    turn(c, InputKind::knob, 1, swing - 50);
+    for (unsigned amount = 50; amount < swing; ++amount) turn(c, InputKind::knob, 1, 6);
     button(c, Button::arp, false, 0);
     button(c, Button::noteRepeat, true, 0);
     keyTap(c, division);
@@ -822,6 +901,9 @@ int main(int argc, char** argv)
     if (command == "panel-smoke") panelSmoke();
     if (command == "button-lights") buttonLights();
     if (command == "startup-lights") startupLights();
+    if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));
+    if (command == "arp-knob" && argc == 6)
+        arpKnob(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5]));
     if (command == "button-trace" && argc == 3) buttonTrace(std::atoi(argv[2]));
     if (command == "host-heartbeat") hostHeartbeat();
     if (command == "timing-smoke") timingSmoke();

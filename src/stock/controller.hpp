@@ -152,10 +152,11 @@ private:
     void save(unsigned index);
     void show(Screen screen);
     void adjust(int delta);
+    void adjustSetting(const Setting& setting, int delta);
     void enter();
     void selectPattern(unsigned index);
     void loadPattern(unsigned index);
-    Setting setting(unsigned field) const;
+    Setting setting(Screen screen, unsigned field) const;
     unsigned settingCount() const;
     bool editable() const;
 
@@ -187,6 +188,7 @@ private:
     void soundArpNote(Byte pitch, Byte velocity, unsigned length);
     Notes mappedNotes(unsigned index, Byte velocity) const;
     void knob(unsigned index, int delta);
+    void adjustArpKnob(unsigned index, int delta);
     void changeOctave(int delta);
     void setClockSource(Byte source);
     void advanceButtonLights();
@@ -246,6 +248,7 @@ private:
     std::uint32_t rng_ = 0;
     std::uint16_t dirtyPresets_ = 0;
     unsigned selected_ = 0, candidate_ = 0, field_ = 0, target_ = 0;
+    int arpKnobTravel_ = 0;
     unsigned arpStep_ = 0, arpGrid_ = 0, arpPulse_ = 0, repeatPulse_ = 0, clockCount_ = 0;
     unsigned arpInterval_ = 48, repeatInterval_ = 48, externalPulses_ = 0;
     std::array<ArpNote, Controls::keyCount * 5 * 8> arpSequence_{};
