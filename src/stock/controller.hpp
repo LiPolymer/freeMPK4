@@ -191,7 +191,7 @@ private:
         std::uint32_t cycle = 0, step = 0, interval = 0;
     };
 
-    void load(unsigned index, bool claimScreen = false);
+    void load(unsigned index);
     void activateProgram(const Program& program);
     void save(unsigned index);
     void show(Screen screen);
@@ -218,7 +218,7 @@ private:
     void clearHostDisplay(unsigned profile);
     void hideHostDisplay(unsigned profile);
     void refreshScreen();
-    void notifyProgramChange(bool requestScreen);
+    void notifyProgramChange();
     void button(unsigned index, bool down);
     void buttonCc(Byte control, bool down);
     void shiftPad(unsigned index);
@@ -262,7 +262,6 @@ private:
     void resetClock();
     unsigned activeHostCable() const;
     int hostProfile() const;
-    unsigned pluginProgram() const;
 
     Presets presets_{};
     Program current_{};
@@ -294,9 +293,7 @@ private:
     std::uint32_t arpFlashStarted_ = 0, repeatFlashStarted_ = 0;
     std::uint32_t screenActivity_ = 0, screenPing_ = 0;
     Byte screenClaim_ = 0, screenOwner_ = 0, padMuteRoute_ = 0, lastKnob_ = 0;
-    enum class HostState : Byte { unknown, available, released };
-    std::array<HostState, 3> hostStates_{};
-    bool hostAutoSelectPending_ = true, preferNks_ = false;
+    bool preferNks_ = false;
     Byte deviceId_ = 0;
     int screenRequest_ = -1;
     bool bootloaderRequested_ = false;

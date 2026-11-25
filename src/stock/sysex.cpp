@@ -16,7 +16,6 @@ constexpr Byte midiEnd = 0xf7;
 constexpr unsigned dinCable = 4;
 constexpr unsigned dawProfile = 1;
 constexpr unsigned profileForCable[] = {0, dawProfile, 0, 2};
-constexpr unsigned programForProfile[] = {1, 0, 15};
 
 bool isEnd(unsigned cin) { return cin >= 5 && cin <= 7; }
 
@@ -163,12 +162,6 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
             std::copy_n(payload + 1, 16, hostNames_[profile - 1].begin());
             hostNameVisible_[profile - 1] = true;
         }
-        if (enable || (cable && profile == profileForCable[cable] + 1))
-            hostStates_[profile - 1] = HostState::available;
-        if (enable && hostAutoSelectPending_) {
-            hostAutoSelectPending_ = false;
-            if (selected_ != programForProfile[profile - 1]) load(programForProfile[profile - 1], true);
-        }
         if (profile == hostProfile() + 1) {
             if (screenOwner_ != profile) {
                 localParameterExpires_ = now_;
@@ -183,26 +176,21 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
             refreshScreen();
         }
     } else if (enable) {
-        const Byte released = cable ? profileForCable[cable] + 1 : hostProfile() + 1;
-        if (released) {
-            auto& host = hostStates_[released - 1];
-            if (host != HostState::unknown) host = HostState::released;
-            hideHostDisplay(released - 1);
-        }
-        if (screenClaim_ == released) screenClaim_ = 0;
-        if (screenOwner_ == released) screenOwner_ = 0;
+        screenClaim_ = 0;
+        if (cable) hideHostDisplay(profileForCable[cable]);
+        if (cable == activeHostCable()) screenOwner_ = 0;
     }
-    if (enable) screenStatus(cable, profile ? screenOwner_ : 0);
+    if (enable) screenStatus(cable, screenOwner_);
 }
 
-void Controller::notifyProgramChange(bool requestScreen)
+void Controller::notifyProgramChange()
 {
     if (!usbOnline_) return;
     const Byte mode = selected_ < 2 || selected_ == 15 ? selected_ : 2;
     const Byte profile = mode < 2 ? hostProfile() + 1 : 0;
     for (unsigned cable = 1; cable <= 3; ++cable) reply(cable, 0x2d, &mode, 1);
     for (unsigned cable = 1; cable <= 3; ++cable) screenStatus(cable, profile);
-    if (profile && requestScreen) reply(activeHostCable(), 0x19, nullptr, 0);
+    if (profile) reply(activeHostCable(), 0x19, nullptr, 0);
     refreshScreen();
 }
 
@@ -339,7 +327,6 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             const Byte mode = selected_ == 15 ? 3 : selected_ < 2 ? selected_ : 2;
             reply(cable, command, &mode, 1);
         } else if (size == 1 && payload[0] < 4) {
-            if (payload[0] == 3) hostStates_[2] = HostState::available;
             load(payload[0] == 3 ? 15 : payload[0]);
         }
         break;

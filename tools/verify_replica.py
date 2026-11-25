@@ -248,36 +248,41 @@ def check_host_sessions(stock, pristine, image, native):
         ])
     print(f"{count} NKS mode exchanges match v1.43 across direct writes, screen lifetime and preset reloads")
 
-    for slot, cable, profile, mode in ((0, 2, 1, 1), (1, 1, 2, 0), (2, 3, 3, 15)):
-        name = b"HOST ENABLE".ljust(16)
-        mode_notice = vendor_message(0x2D, mode)
-        ack = vendor_message(0x19, profile, *name)
-        notice = mode_notice + (ack if profile < 3 else vendor_message(0x19, 0))
-        [handoff, duplicate] = actual_session(slot, [
-            (cable, vendor_message(0x1C, profile, *name)), (cable, vendor_message(0x1C, profile)),
-        ])
-        assert handoff == (b"", *(notice + (ack if port == cable else b"") for port in (1, 2, 3)))
-        assert duplicate == tuple(ack if port == cable else b"" for port in range(4))
-    print("Host enable notifications and idempotent screen acknowledgements checked byte for byte")
-
-    hosts = ((1, 2, 0), (2, 1, 1), (3, 3, 3))
+    hosts = ((1, 2), (2, 1), (3, 3))
     mode_query = (0, vendor_message(0x2D))
-    for order in permutations(hosts):
-        packets = []
-        for cable, profile, _ in order:
-            packets.extend(((cable, vendor_message(0x1C, profile)), mode_query))
-        original = reference_session(stock, pristine, image, 0, packets, configured=True)
-        actual = actual_session(0, packets)
-        assert all(output[0] == vendor_message(0x2D, 0) for output in original[1::2]), order
-        assert all(output[0] == vendor_message(0x2D, order[0][2]) for output in actual[1::2]), order
+    for slot in (0, 1, 2, 15):
+        for order in permutations(hosts):
+            packets = []
+            for cable, profile in order:
+                name = f"HOST {profile}".encode().ljust(16)
+                packets.extend(((cable, vendor_message(0x1C, profile, *name)), mode_query))
+                packets.append((cable, vendor_message(0x1C, profile)))
+            original = reference_session(stock, pristine, image, slot, packets, configured=True)
+            assert actual_session(slot, packets) == original, (slot, order, original)
 
-    for slot, (cable, profile, _) in zip((0, 1, 15), hosts):
+    for slot, (cable, profile) in zip((0, 1, 15), hosts):
         packets = [(cable, vendor_message(0x1C, profile))]
-        packets.extend((port, vendor_message(0x1C, other)) for port, other, _ in hosts if port != cable)
+        packets.extend((port, vendor_message(0x1C, other)) for port, other in hosts if port != cable)
         packets.extend(((cable, vendor_message(0x1C, 0)), mode_query))
         original = reference_session(stock, pristine, image, slot, packets, configured=True)
         assert actual_session(slot, packets) == original, (slot, packets, original)
-    print("Six startup orders latch the first claim; background claims and active release match v1.43 after selection")
+    print("All 24 stock startup orders keep their selected slots and match host replies")
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x0801B67E, 0x08011642, 0x0801BB16)]
+    try:
+        for slot in range(16):
+            reference_session(stock, pristine, image, slot, [])
+            call(stock, 0x0801F87A, 12)
+            expected = stock.mem_read(RAM + 0x105CC, 1)[0]
+            assert int(native("panel-mode", slot)) == expected, (slot, expected)
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+    print("All 16 stock PLUGIN/DAW panel transitions match v1.43")
 
     messages = [
         (1, vendor_message(0x1C, 2)),

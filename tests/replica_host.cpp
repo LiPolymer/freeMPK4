@@ -262,9 +262,9 @@ void hostSmoke()
     press(c, Button::play, 1613);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 76, 127}}));
     press(c, Button::daw, 1614);
-    assert(c.selected() == 0);
+    assert(c.selected() == 1);
     press(c, Button::daw, 1615);
-    assert(c.selected() == 15);
+    assert(c.selected() == 0);
     std::puts("DAW startup, display, Pad routing, transport feedback and NKS controls OK");
 }
 
@@ -295,12 +295,11 @@ void hostKnobHandoff()
             hostCommand(c, 1, 0x12, {0, 95});
 
             const Byte screenProfile = cable == 2 ? 1 : 3;
-            if (entry == 0) hostCommand(c, cable, 0x2d, {screenProfile});
-            if (entry == 1) {
-                hostCommand(c, cable, 0x19, {screenProfile});
-                assert(c.selected() == 0);
-                press(c, Button::daw, 10);
-            }
+            if (entry == 1) hostCommand(c, cable, 0x19, {screenProfile});
+            if (entry == 2) hostCommand(c, cable, 0x1c, {screenProfile});
+            assert(c.selected() == 0);
+            if (entry == 1 && cable == 2) press(c, Button::daw, 10);
+            else hostCommand(c, cable, 0x2d, {screenProfile});
             hostCommand(c, cable, 0x1c, {screenProfile});
             assert(c.selected() == (cable == 2 ? 1 : 15));
             clear(c);
@@ -329,6 +328,10 @@ void hostKnobHandoff()
             assert(c.view().hostText && std::string_view(c.view().hostText) == "OK");
             assert(c.selected() == (cable == 2 ? 1 : 15));
             press(c, Button::daw, 20);
+            if (cable == 3) {
+                assert(c.selected() == 1);
+                press(c, Button::daw, 21);
+            }
             hostCommand(c, 1, 0x1c, {2});
             assert(c.selected() == 0 && !c.view().hostText);
             clear(c);
@@ -341,12 +344,12 @@ void hostKnobHandoff()
     c.begin(defaults(), 2);
     c.setUsb(true);
     hostCommand(c, 0, 0x1c, {3});
+    assert(c.selected() == 2);
+    hostCommand(c, 3, 0x2d, {3});
     assert(c.selected() == 15);
     clear(c);
     hostCommand(c, 3, 0x1c, {0});
     assert(c.selected() == 15 && !c.view().hostLines);
-    press(c, Button::daw, 20);
-    assert(c.selected() == 0);
     press(c, Button::daw, 20);
     assert(c.selected() == 1);
     hostCommand(c, 3, 0x1c, {3});
@@ -377,7 +380,7 @@ void concurrentHosts()
     hostCommand(c, 2, 0x19, {1});
     hostCommand(c, 3, 0x19, {3});
     press(c, Button::daw, 10);
-    assert(c.selected() == 1); // SIC is the stock default when there is no Plugin preference.
+    assert(c.selected() == 1); // The stock panel key selects SIC from DAW.
 
     hostCommand(c, 2, 0x1c, {1});
     hostCommand(c, 2, 0x10, {0, 0, 'S'});
@@ -401,11 +404,13 @@ void concurrentHosts()
     hostCommand(c, 0, 0x62, {16});
     hostCommand(c, 3, 0x1c, {3});
     press(c, Button::daw, 20);
+    assert(c.selected() == 1);
+    press(c, Button::daw, 21);
     assert(c.selected() == 0);
     clear(c);
     turn(c, InputKind::knob, 0, -1, 21);
     assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 24, 127}}));
-    press(c, Button::daw, 22);
+    hostCommand(c, 3, 0x2d, {3});
     assert(c.selected() == 15);
     hostCommand(c, 3, 0x1c, {3});
     hostCommand(c, 3, 0x10, {0, 0, 'N'});
@@ -420,7 +425,6 @@ void concurrentHosts()
     hostCommand(c, 3, 0x1c, {0});
     assert(c.selected() == 15 && !c.view().hostLines);
     press(c, Button::daw, 24);
-    press(c, Button::daw, 25);
     assert(c.selected() == 1);
 
     c.setUsb(false);
@@ -432,8 +436,8 @@ void concurrentHosts()
     c.setUsb(true);
     hostCommand(c, 3, 0x1c, {3});
     hostCommand(c, 1, 0x1c, {2});
-    assert(c.selected() == 15); // A new USB session can adopt its first claim.
-    std::puts("Concurrent host claims, Plugin preference, shared knob writes, release and USB reset OK");
+    assert(c.selected() == 0); // A new USB session retains its slot until explicit selection.
+    std::puts("Concurrent host claims, fixed panel selection, shared knob writes, release and USB reset OK");
 }
 
 void nksKnobNegotiation()
@@ -531,6 +535,8 @@ void dawScreenHandoff()
     assert(c.view().hostText && std::string_view(c.view().hostText) == "NKS");
 
     press(c, Button::daw, 20);
+    assert(c.selected() == 1);
+    press(c, Button::daw, 20);
     assert(c.selected() == 0 && !c.view().hostLines);
     hostCommand(c, 1, 0x19, {2});
     drawPanel(c.view());
@@ -539,16 +545,22 @@ void dawScreenHandoff()
     // DAW can resume its existing claim if no other profile claims the screen.
     hostCommand(c, 3, 0x2d, {3});
     press(c, Button::daw, 21);
+    assert(c.selected() == 1);
+    press(c, Button::daw, 21);
     drawPanel(c.view());
     assert(c.view().hostLines && frame == live);
 
     hostCommand(c, 3, 0x2d, {3});
     hostCommand(c, 1, 0x10, {0, 2, 'N', 'E', 'W'});
     press(c, Button::daw, 22);
+    assert(c.selected() == 1);
+    press(c, Button::daw, 22);
     assert(c.view().hostText && std::string_view(c.view().hostText) == "NEW");
 
     hostCommand(c, 3, 0x2d, {3});
     hostCommand(c, 1, 0x1c, {0});
+    press(c, Button::daw, 23);
+    assert(c.selected() == 1);
     press(c, Button::daw, 23);
     hostCommand(c, 1, 0x1c, {2});
     assert(!c.view().hostLines);
@@ -586,7 +598,10 @@ void dawReturnTitle()
             if (hostSelect) {
                 hostCommand(c, 1, 0x2d, {0});
                 hostCommand(c, 1, 0x1c, title);
-            } else press(c, Button::daw, 10);
+            } else {
+                press(c, Button::daw, 10);
+                if (c.selected() == 1) press(c, Button::daw, 11);
+            }
             hostCommand(c, 1, 0x19, {2});
             assert(c.selected() == 0 && !c.view().hostLines && !c.view().hostParameter);
             drawPanel(c.view());
@@ -934,9 +949,9 @@ void hostRowClear()
         hostCommand(c, cable, 0x1d, parameters);
 
         hostCommand(c, cable, 0x10, {0, 4, 'O', 'L', 'D'});
-        press(c, Button::daw, 20);
+        hostCommand(c, 1, 0x2d, {0});
         hostCommand(c, cable, 0x10, {0, 0, 'N', 'E', 'W'}); // prefill before claiming
-        press(c, Button::daw, 20);
+        hostCommand(c, cable, 0x2d, {profile});
         hostCommand(c, cable, 0x1c, {profile});
         assert(c.view().hostLines);
         assert(std::string_view((*c.view().hostLines)[0].text.data()) == "NEW");
@@ -2301,6 +2316,12 @@ int main(int argc, char** argv)
             for (unsigned i = 0; i < Controller::midiLength(packet[0]); ++i) std::printf("%02x", packet[i + 1]);
         }
         std::puts("");
+    }
+    if (command == "panel-mode" && argc == 3) {
+        Controller c;
+        c.begin(defaults(), std::atoi(argv[2]));
+        press(c, Button::daw);
+        std::printf("%u\n", c.selected());
     }
     if (command == "session") {
         assert(argc >= 5 && argc % 2 == 1);

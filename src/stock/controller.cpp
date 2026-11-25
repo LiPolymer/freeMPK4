@@ -110,7 +110,6 @@ void Controller::begin(const Presets& presets, unsigned index)
     preferNks_ = false;
     loopShortcut_ = false;
     load(index < programCount ? index : 0);
-    hostAutoSelectPending_ = true;
 }
 
 void Controller::restorePatterns(const PatternBank& patterns)
@@ -158,8 +157,6 @@ void Controller::setUsb(bool online)
     hostButtons_.fill({});
     hostPadModes_.fill(6);
     screenClaim_ = screenOwner_ = padMuteRoute_ = 0;
-    hostStates_.fill(HostState::unknown);
-    if (!online) hostAutoSelectPending_ = true;
     parameterExpires_ = now_;
     localParameterExpires_ = now_;
     if (!online && extClock_) resetClock();
@@ -207,10 +204,9 @@ Byte Controller::padRoutes() const
     return (usbRoutes & ~muted) | (globals_.din ? 1u << dinPort : 0u);
 }
 
-void Controller::load(unsigned index, bool claimScreen)
+void Controller::load(unsigned index)
 {
     if (index >= presets_.size()) return;
-    hostAutoSelectPending_ = false;
     if (index != selected_) {
         const int profile = hostProfile();
         if (profile >= 0 && selected_ != 0) {
@@ -233,10 +229,9 @@ void Controller::load(unsigned index, bool claimScreen)
     }
     activateProgram(presets_[index]);
     const Byte profile = hostProfile() + 1;
-    if (claimScreen) screenClaim_ = profile;
     // Stock retains the last handshake, but a normal NKS load disables its screen.
-    screenOwner_ = claimScreen || (index < 2 && screenClaim_ == profile) ? profile : 0;
-    notifyProgramChange(!claimScreen);
+    screenOwner_ = index < 2 && screenClaim_ == profile ? profile : 0;
+    notifyProgramChange();
 }
 
 void Controller::activateProgram(const Program& program)
@@ -840,7 +835,7 @@ void Controller::button(unsigned index, bool down)
         if (repeatHeld_) repeatHoldUsed_ = true;
         if (shift_) show(Screen::load);
         else if (screen_ != Screen::home) show(Screen::home);
-        else load(selected_ == 1 || selected_ == 15 ? 0 : pluginProgram());
+        else load(selected_ == 1 ? 0 : 1);
         break;
     case B::loop:
         if (loopShortcut_) show(Screen::global);
@@ -1109,13 +1104,6 @@ int Controller::hostProfile() const
     if (selected_ == 1) return 0;
     if (selected_ == 15) return 2;
     return -1;
-}
-
-unsigned Controller::pluginProgram() const
-{
-    const bool sic = hostStates_[0] == HostState::available;
-    const bool nks = hostStates_[2] == HostState::available;
-    return nks && (preferNks_ || !sic) ? 15 : 1;
 }
 
 void Controller::clearHostDisplay(unsigned profile)
