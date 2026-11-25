@@ -840,7 +840,8 @@ Controller::Setting Controller::setting(unsigned field) const
     }
     case Screen::pad: {
         constexpr const char* names[] = {"Note#", "CC#", "PC#", "Off C", "On C"};
-        return {names[field], &p[Program::padOffset(target_) + field], 0, 127, 0, nullptr};
+        constexpr unsigned offsets[] = {0, 1, 2, Program::padOffColourOffset, Program::padOnColourOffset};
+        return {names[field], &p[Program::padOffset(target_) + offsets[field]], 0, 127, 0, nullptr};
     }
     case Screen::knob: {
         constexpr const char* names[] = {"CC#", "LoVal", "HiVal", "Mode"};

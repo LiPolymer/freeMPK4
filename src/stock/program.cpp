@@ -9,7 +9,7 @@ namespace mpk4::stock {
 Pad Program::pad(unsigned index) const
 {
     const auto* p = bytes.data() + padOffset(index);
-    return {p[0], p[1], p[2], p[3], p[4]};
+    return {p[0], p[1], p[2], p[padOffColourOffset], p[padOnColourOffset]};
 }
 
 Knob Program::knob(unsigned index) const
@@ -44,16 +44,16 @@ Program factoryProgram(unsigned index)
     constexpr std::uint8_t defaults[] = {0, 9, 0, 120, 3, 2, 0, 0, 0, 0, 127, 0, 1};
     std::copy(std::begin(defaults), std::end(defaults), p.begin() + 0x10);
     p[0x18] = index < 2;
-    constexpr std::uint8_t off[] = {5, 12, 90, 45};
-    constexpr std::uint8_t on[] = {33, 41, 5, 96};
+    constexpr std::uint8_t off[] = {33, 41, 5, 96};
+    constexpr std::uint8_t on[] = {5, 12, 90, 45};
     const unsigned colourSet = index < 2 ? index : index == 15 ? 3 : 2;
     for (unsigned pad = 0; pad < 16; ++pad) {
         const auto at = Program::padOffset(pad);
         p[at] = 36 + pad;
         p[at + 1] = 32 + pad;
         p[at + 2] = pad;
-        p[at + 3] = off[colourSet];
-        p[at + 4] = on[colourSet];
+        p[at + Program::padOnColourOffset] = on[colourSet];
+        p[at + Program::padOffColourOffset] = off[colourSet];
     }
     for (unsigned knob = 0; knob < 8; ++knob) {
         const auto at = Program::knobOffset(knob);

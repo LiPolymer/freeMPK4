@@ -107,6 +107,9 @@ constexpr Rgb565 background = rgb565(7, 17, 25);
 constexpr Rgb565 label = rgb565(133, 179, 196);
 constexpr Rgb565 accent = rgb565(95, 231, 202);
 constexpr Rgb565 foreground = rgb565(240, 250, 247);
+constexpr Button panelButtons[] = {Button::octaveDown, Button::octaveUp, Button::arp, Button::latch,
+    Button::noteRepeat, Button::tap, Button::bank, Button::minus, Button::plus, Button::shift,
+    Button::daw, Button::undo, Button::loop, Button::play, Button::record, Button::overdub};
 
 } // namespace
 
@@ -175,14 +178,17 @@ void drawPanel(const View& view)
     });
 }
 
+void initializeLights()
+{
+    constexpr Byte idle = Leds::maxBrightness / 16;
+    for (const auto button : panelButtons) Leds::button(button, idle);
+}
+
 void updateLights(const Controller& controller)
 {
-    using B = Button;
-    constexpr B buttons[] = {B::octaveDown, B::octaveUp, B::arp, B::latch, B::noteRepeat, B::tap,
-        B::bank, B::minus, B::plus, B::shift, B::daw, B::undo, B::loop, B::play, B::record, B::overdub};
-    for (const auto button : buttons) {
+    for (const auto button : panelButtons) {
         Leds::button(button, static_cast<Byte>(controller.buttonLight(button)));
-        if (button == B::bank || button == B::daw)
+        if (button == Button::bank || button == Button::daw)
             Leds::button(button, static_cast<Byte>(controller.buttonLight(button, true)), true);
     }
     for (unsigned pad = 0; pad < Controls::padCount; ++pad) {

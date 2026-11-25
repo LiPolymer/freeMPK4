@@ -1,4 +1,4 @@
-# MPK mini IV v1.43 复刻工程 r4
+# MPK mini IV v1.43 复刻工程 r5
 
 以用户提供的 256 KiB v1.43 镜像为参照，使用 OPEN MPK4 C++ BSP 重写应用，目标硬件为 AT32F405RCT7。默认编译复刻应用，原 BSP 自检示例仍可单独构建。应用代码、打包方式、对照结果和剩余差异见 [RECONSTRUCTION.md](RECONSTRUCTION.md)。
 

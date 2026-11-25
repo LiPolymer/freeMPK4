@@ -6,6 +6,7 @@
 namespace mpk4::stock {
 
 void drawPanel(const View& view);
+void initializeLights();
 void updateLights(const Controller& controller);
 
 } // namespace mpk4::stock

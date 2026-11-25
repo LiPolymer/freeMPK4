@@ -17,12 +17,22 @@ using namespace mpk4::stock;
 
 namespace {
 std::array<std::uint16_t, Display::width * Display::height> frame{};
+std::array<std::array<Byte, 2>, 24> buttonPwm{};
+std::array<std::array<Byte, 3>, Controls::padCount> padPwm{};
 }
 
 std::uint16_t* Display::acquire() { return frame.data(); }
 void Display::present() {}
-bool Leds::button(Button, Byte, bool) { return true; }
-bool Leds::pad(unsigned, Byte, Byte, Byte) { return true; }
+bool Leds::button(Button button, Byte level, bool second)
+{
+    buttonPwm[static_cast<unsigned>(button)][second] = level;
+    return true;
+}
+bool Leds::pad(unsigned pad, Byte red, Byte green, Byte blue)
+{
+    padPwm[pad] = {red, green, blue};
+    return true;
+}
 
 namespace {
 
@@ -398,6 +408,39 @@ void buttonTrace(Byte mode)
     }
     c.receive({0x19, static_cast<Byte>(0x90 | mode), 76, 0});
     std::printf("%u\n", c.buttonLight(Button::play));
+}
+
+void startupLights()
+{
+    const auto print = [] {
+        constexpr Button order[] = {Button::octaveDown, Button::octaveUp, Button::arp,
+            Button::latch, Button::noteRepeat, Button::tap, Button::bank, Button::minus,
+            Button::plus, Button::shift, Button::daw, Button::undo, Button::loop,
+            Button::play, Button::record, Button::overdub};
+        for (const auto button : order) {
+            const auto& channels = buttonPwm[static_cast<unsigned>(button)];
+            std::printf("%u ", unsigned(channels[0]));
+            if (button == Button::bank || button == Button::daw) std::printf("%u ", unsigned(channels[1]));
+        }
+        for (const auto& pad : padPwm)
+            for (const auto level : pad) std::printf("%u ", unsigned(level));
+        std::puts("");
+    };
+    const auto presets = defaults();
+    initializeLights();
+    print();
+    for (unsigned slot = 0; slot < presets.size(); ++slot) {
+        Controller c;
+        c.begin(presets, slot);
+        updateLights(c);
+        print();
+        c.input({InputKind::padOn, 0, 100, 0, 0}, 10);
+        updateLights(c);
+        print();
+        c.input({InputKind::padOff, 0, 0, 0, 0}, 20);
+        updateLights(c);
+        print();
+    }
 }
 
 void hostHeartbeat()
@@ -778,6 +821,7 @@ int main(int argc, char** argv)
     if (command == "host-smoke") hostSmoke();
     if (command == "panel-smoke") panelSmoke();
     if (command == "button-lights") buttonLights();
+    if (command == "startup-lights") startupLights();
     if (command == "button-trace" && argc == 3) buttonTrace(std::atoi(argv[2]));
     if (command == "host-heartbeat") hostHeartbeat();
     if (command == "timing-smoke") timingSmoke();

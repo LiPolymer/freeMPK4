@@ -108,6 +108,7 @@ void serviceStorage()
 
 int main()
 {
+    initializeLights();
     Board::begin();
     Board::enableWatchdog();
     storage_init();
@@ -119,7 +120,8 @@ int main()
     controller.initPedal(Controls::pedalPinHigh());
     controller.setSerial(Board::serial());
 
-    std::uint32_t lastLights = 0, lastFrame = 0;
+    updateLights(controller);
+    std::uint32_t lastLights = Board::millis(), lastFrame = 0;
     unsigned keyCurve = controller.keyboardCurve();
     for (;;) {
         Board::poll();

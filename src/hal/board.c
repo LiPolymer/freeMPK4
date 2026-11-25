@@ -240,7 +240,7 @@ ISR_INLINE void led_beat_now(void)
 static void led_init(void)
 {
     pin_mode(GPIOB, 4, OUT, PULLUP); HI(GPIOB, 4);
-    pin_mode(GPIOB, 8, OUT, PULLDOWN); LO(GPIOB, 8);       /* chain enable: low until the chain holds all-off */
+    pin_mode(GPIOB, 8, OUT, PULLDOWN); LO(GPIOB, 8);       /* chain enable: low until the first latch */
     pin_mode(GPIOB, 9, OUT, PULLUP); LO(GPIOB, 9);
     pin_mode(GPIOB, 7, OUT, PULLUP); LO(GPIOB, 7);
     pin_af(GPIOB, 3, GPIO_MUX_5, PULLUP); pin_af(GPIOB, 5, GPIO_MUX_5, PULLUP);   /* pulls as stock */
@@ -262,7 +262,7 @@ static void led_init(void)
     d.memory_inc_enable = TRUE; d.priority = DMA_PRIORITY_LOW;
     dma_init(DMA1_CHANNEL3, &d);
     dmamux_init(DMA1MUX_CHANNEL3, DMAMUX_DMAREQ_ID_SPI1_TX);
-    led_start_frame();                                      /* all levels are 0: shift out all-off, then latch */
+    led_start_frame();                                      /* latch the levels preloaded by the application */
     while (!(DMA1->sts & DMA1_FDT3_FLAG) || SPI1->sts_bit.bf) { }
     HI(GPIOB, 4);
     HI(GPIOB, 8);
@@ -403,6 +403,7 @@ static void din_init(void)
 
 /* ------------------------------------------------------------------ timed service (board.h) */
 static void (*volatile service_fn)(void);
+static volatile bool led_only;
 void board_service(void (*fn)(void)) { service_fn = fn; }
 void PendSV_Handler(void) { void (*fn)(void) = service_fn; if (fn) fn(); }
 
@@ -410,14 +411,18 @@ void PendSV_Handler(void) { void (*fn)(void) = service_fn; if (fn) fn(); }
 RAMFUNC void TMR3_GLOBAL_IRQHandler(void)
 {
     TMR3->ists = 0;
+    static uint8_t div;
+    if (++div == 5) div = 0;
+    if (led_only) {
+        if (div == 2) led_step();
+        return;
+    }
     g_ticks++;
     static uint8_t service_div;
     if (service_fn && ++service_div >= SERVICE_TICKS) { service_div = 0; SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; }
     matrix_step();
     enc_step();
     if (timed_tick(g_ticks)) led_beat_now();
-    static uint8_t div;
-    if (++div == 5) div = 0;
     if (div == 0) adc_collect();
     else if (div == 1) adc_trigger();
     else if (div == 2 || led_kick) led_step();
@@ -441,7 +446,6 @@ void board_init(void)
     enc_prev = enc_ab();
     adc_init();
     led_init();
-    lcd_init();
     din_init();
     /* TMR3 update at 50 kHz from the APB1 timer clock (2 x APB1 when APB1 is divided, as here) */
     crm_clocks_freq_type f;
@@ -453,7 +457,10 @@ void board_init(void)
     tmr_interrupt_enable(TMR3, TMR_OVF_INT, TRUE);
     NVIC_SetPriority(PendSV_IRQn, 15);                       /* the timed service: below every interrupt */
     nvic_irq_enable(TMR3_GLOBAL_IRQn, 1, 0);
+    led_only = true;
     tmr_counter_enable(TMR3, TRUE);
+    lcd_init();
+    led_only = false;
 }
 
 /* ------------------------------------------------------------------ independent watchdog (WDT, clocked by LICK)

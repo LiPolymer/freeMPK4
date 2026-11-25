@@ -23,6 +23,8 @@ struct Program {
 
     const char* name() const { return reinterpret_cast<const char*>(bytes.data()); }
     static constexpr unsigned padOffset(unsigned index) { return 0x1d + 5 * index; }
+    static constexpr unsigned padOnColourOffset = 3;
+    static constexpr unsigned padOffColourOffset = 4;
     static constexpr unsigned knobOffset(unsigned index) { return 0x6d + 20 * index; }
 
     Pad pad(unsigned index) const;

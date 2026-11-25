@@ -304,6 +304,7 @@ def check_controller(stock, image, exe):
 
     pristine = bytes(stock.mem_read(RAM, 0x18000))
     check_button_lights(stock, pristine, native)
+    check_startup_lights(stock, pristine, image, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
     messages += [vendor_message(0x6E, i) for i in range(8)]
@@ -387,6 +388,86 @@ def check_button_lights(stock, pristine, native):
         assert actual == expected, (mode, [(i * 5, a, b) for i, (a, b) in
                                            enumerate(zip(actual, expected)) if a != b][:8])
     print("Four profile colours, two bank colours and 16 transport light modes match v1.43")
+
+
+def check_startup_lights(stock, pristine, image, native):
+    # Normal boot order from 0x0802CE6C. Run the LED, preset and Pad
+    # initialization paths with the peripheral-only calls modeled below.
+    expected = []
+    stop = 0x0802D092
+    time = RAM + 0x104C0
+    gpio = 0x40020000
+    stock.mem_map(gpio, 0x2000)
+    stock.mem_map(0x40026000, 0x1000)
+    image_selection = image[0x3A800:0x3A802]
+
+    def peripheral(machine, address, _size, _user):
+        if address == 0x08020644:  # matrix contacts pulled high at power-on
+            machine.reg_write(UC_ARM_REG_R0, int(machine.reg_read(UC_ARM_REG_R0) == 0x40020800))
+        elif address in (0x0801D65E, 0x080230F2):
+            machine.reg_write(UC_ARM_REG_R0, int(address == 0x0801D65E))
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def tick(machine, _address, _size, _user):
+        now, = struct.unpack("<Q", machine.mem_read(time, 8))
+        machine.mem_write(time, struct.pack("<Q", now + 1))
+
+    def lights():
+        pwm_frames = stock.mem_read(RAM + 0xF7C0, 320)
+        def level(pin):
+            lit = sum(not (pwm_frames[row * 5 + pin // 8] & (1 << (pin % 8))) for row in range(64))
+            return lit // 2
+
+        pads = [level(pin) for pad in range(8) for pin in stock.mem_read(RAM + 0x200 + pad * 40, 3)]
+        buttons = []
+        for i in range(16):
+            pin, pwm = stock.mem_read(RAM + i * 32, 2)
+            if i == 6:
+                buttons.extend((level(0x1A), level(0x19)))
+            elif i == 10:
+                buttons.extend((level(0x27), level(0x26)))
+            else:
+                buttons.append(pwm // 2 if i in (9, 12) else level(pin))
+        return buttons + pads
+
+    def initial(machine, _address, _size, _user):
+        if len(expected) == 0:
+            expected.append(lights())
+
+    stubs = (0x0801D574, 0x0801AEF8, 0x0801D7F8, 0x0801CBBC, 0x08020644,
+             0x0801D65E, 0x0801D684, 0x080230F2, 0x0802D1B0, 0x0800C1FE,
+             0x08010584, 0x08010614, 0x08011642, 0x0801F830, 0x080206D8, 0x0801DF7A)
+    hooks = [stock.hook_add(UC_HOOK_CODE, peripheral, begin=address, end=address) for address in stubs]
+    hooks += [stock.hook_add(UC_HOOK_CODE, tick, begin=address, end=address)
+              for address in (0x0801BC44, 0x0802CFC8)]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, initial, begin=0x0802CEB2, end=0x0802CEB2))
+    try:
+        for slot in range(16):
+            stock.mem_write(RAM, pristine)
+            stock.mem_write(RAM + 0xD0A0, image[0x3F800:0x40000])
+            stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
+            stock.mem_write(layout.BASE + 0x3A800, bytes([slot, 0xff]))
+            stock.reg_write(UC_ARM_REG_SP, RAM + 0x17600)
+            stock.reg_write(UC_ARM_REG_LR, STOP | 1)
+            stock.emu_start(0x0802CE6D, stop, count=500000)
+            assert stock.reg_read(UC_ARM_REG_PC) == stop
+            expected.append(lights())
+            for pressed in (1, 0):
+                call(stock, 0x0801C34E, 0, pressed)
+                expected.append(lights())
+    finally:
+        stock.mem_write(layout.BASE + 0x3A800, image_selection)
+        stock.mem_write(RAM, pristine)
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_unmap(gpio, 0x2000)
+        stock.mem_unmap(0x40026000, 0x1000)
+
+    actual = [list(map(int, line.split())) for line in native("startup-lights").splitlines()]
+    assert len(actual) == len(expected)
+    for i, (got, want) in enumerate(zip(actual, expected)):
+        assert got == want, (i, got, want)
+    print("Pre-preset LEDs and 48 load/press/release frames match v1.43 on all 42 channels at 32 PWM levels")
 
 
 def main():
