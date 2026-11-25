@@ -3,7 +3,7 @@
 """Compare the rebuilt application with the supplied v1.43 image without connecting a device."""
 
 import argparse
-from itertools import permutations
+from itertools import permutations, product
 import os
 from pathlib import Path
 import struct
@@ -694,6 +694,30 @@ def check_arp_live_edits(stock, pristine, image, native):
     print(f"{count} live Arp edits match v1.43 note edges on internal and external clock")
 
 
+def check_arp_articulation_edits(stock, pristine, image, native):
+    # Reproduce the original audit matrix, then vary the special step,
+    # direction, clock source and control used for the edit.
+    cases = [
+        (flags, 0, 4, swing, (field, pulse, 1, 0), external)
+        for flags, (field, swing), pulse, external
+        in product((1, 5, 9, 13), ((2, 0), (4, 12)), (1, 5, 7, 10), (False, True))
+    ]
+    edits = ((2, 4, 0, 1), (2, 5, 0, -1), (4, 4, 12, 1))
+    for flags, index, (field, div, swing, delta), control, offset, external in product(
+            (5, 9, 13), range(3), edits, (0, 1), (1, 5, 10), (False, True)):
+        pulse = index * (24 if div == 4 else 16) + offset
+        cases.append((flags, index, div, swing, (field, pulse, delta, control), external))
+
+    for flags, index, div, swing, edit, external in cases:
+        steps = bytearray([1] * 16)
+        steps[index] = flags
+        expected = stock_arp_trace(stock, pristine, image, 0, 0, 0, steps, div, swing, edit, external)
+        actual = [tuple(map(int, line.split())) for line in native(
+            "arp-live-edit", div, swing, *edit, int(external), steps.hex()).splitlines()]
+        assert actual == expected, (flags, index, div, swing, edit, external, actual[:9], expected[:9])
+    print(f"{len(cases)} live Ratchet/Sustain timing edit traces match v1.43")
+
+
 def check_preset_tempo(stock, pristine, image, native):
     def skip(machine, _address, _size, _user):
         machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
@@ -841,6 +865,7 @@ def check_controller(stock, image, exe):
     check_repeat_grid(stock, native)
     check_arp_grid(stock, pristine, image, native)
     check_arp_live_edits(stock, pristine, image, native)
+    check_arp_articulation_edits(stock, pristine, image, native)
 
 
 def check_button_lights(stock, pristine, native):
