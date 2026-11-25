@@ -132,15 +132,16 @@ def vendor_message(command, *payload):
 
 
 def check_host_sessions(stock, pristine, image, native):
+    def actual_session(slot, messages):
+        args = [arg for cable, packet in messages for arg in (cable, packet.hex())]
+        lines = native("session", slot, *args).splitlines()
+        return [tuple(bytes.fromhex(part) for part in line.split("|")[:-1]) for line in lines]
+
     def session(slot, messages):
         messages = [(cable, vendor_message(*message)) for cable, *message in messages]
         want = reference_session(stock, pristine, image, slot, messages, configured=True)
-        args = [arg for cable, packet in messages for arg in (cable, packet.hex())]
-        actual = native("session", slot, *args).splitlines()
-        assert len(actual) == len(want)
-        for message, line, expected in zip(messages, actual, want):
-            assert tuple(bytes.fromhex(part) for part in line.split("|")[:-1]) == expected, (
-                slot, message, line, [part.hex() for part in expected])
+        actual = actual_session(slot, messages)
+        assert actual == want, (slot, messages, actual, want)
         return len(messages)
 
     count = session(0, [
@@ -152,7 +153,7 @@ def check_host_sessions(stock, pristine, image, native):
         (2, 0x3A, 1), (2, 0x3A), (2, 0x3B, 6), (2, 0x3B), (2, 0x1C, 0),
     ])
     count += session(2, [
-        (3, 0x1C, 3), (3, 0x2D, 3), (3, 0x2D), (3, 0x1C, 3, *b"NKS Preset".ljust(16)),
+        (3, 0x2D, 3), (3, 0x2D), (3, 0x1C, 3, *b"NKS Preset".ljust(16)),
         (3, 0x19), (3, 0x2B, 0), (3, 0x2B), (3, 0x2D, 0), (1, 0x1C, 2),
         (2, 0x2D, 1), (2, 0x1C, 1), (2, 0x2D, 2), (2, 0x2D), (0, 0x13, 2),
     ])
@@ -161,7 +162,24 @@ def check_host_sessions(stock, pristine, image, native):
             (cable, 0x12, 0, 64), (cable, 0x60, 0, 0, 0, 0), (0, 0x2C),
             (cable, 0x2D, mode), (cable, 0x60, 0, 0, 0, 0),
         ])
+        for port in range(4):
+            count += session(slot, [
+                (port, 0x2C, 1), (cable, 0x2C), (port, 0x2C, 0), (cable, 0x2C),
+                (port, 0x12, 0, 73), (cable, 0x60, 0, 0, 0, 0),
+            ])
     print(f"{count} stateful DAW, Plugin and NKS SysEx exchanges match v1.43 on all four cables")
+
+    for slot, cable, profile, mode in ((0, 2, 1, 1), (1, 1, 2, 0), (2, 3, 3, 15)):
+        name = b"HOST ENABLE".ljust(16)
+        mode_notice = vendor_message(0x2D, mode)
+        ack = vendor_message(0x19, profile, *name)
+        notice = mode_notice + (ack if profile < 3 else vendor_message(0x19, 0))
+        [handoff, duplicate] = actual_session(slot, [
+            (cable, vendor_message(0x1C, profile, *name)), (cable, vendor_message(0x1C, profile)),
+        ])
+        assert handoff == (b"", *(notice + (ack if port == cable else b"") for port in (1, 2, 3)))
+        assert duplicate == tuple(ack if port == cable else b"" for port in range(4))
+    print("Host enable notifications and idempotent screen acknowledgements checked byte for byte")
 
 
 def check_screen_heartbeat(stock, pristine, image, native):
@@ -292,6 +310,7 @@ def check_controller(stock, image, exe):
     print(native("smoke"))
     print(native("host-smoke"))
     print(native("host-knob-handoff"))
+    print(native("global-effects"))
     print(native("panel-smoke"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))
@@ -487,6 +506,7 @@ def check_menu_controls(stock, pristine, image, native):
     bpm = RAM + 0x1054E
     values = {1: 0xFD15, 2: 0xFD16, 3: 0xFD17, 4: 0xFD18, 5: 0x584,
               8: 0x587, 9: 0x588, 12: 0x58B}
+    global_row = None
 
     def put(address, value):
         stock.mem_write(address, bytes([value]))
@@ -496,6 +516,21 @@ def check_menu_controls(stock, pristine, image, native):
 
     def skip(machine, _address, _size, _user):
         machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def menu_row(machine, address, size, user):
+        nonlocal global_row
+        if get(screen) == 20:
+            block = machine.mem_read(machine.reg_read(UC_ARM_REG_R0), 0x1c)
+            assert block[7] == 14
+            row = get(field) - block[6]
+            assert row in (0, 1)
+
+            def text(offset):
+                raw = machine.mem_read(word(block, offset + 4 * row), 8)
+                return raw.split(b"\0")[0].decode("ascii").strip()
+
+            global_row = text(8), text(16)
+        skip(machine, address, size, user)
 
     def knob_event(machine, _address, _size, _user):
         current_knob = get(machine.reg_read(UC_ARM_REG_R6))
@@ -513,13 +548,16 @@ def check_menu_controls(stock, pristine, image, native):
         put(RAM + 0x105AA, 0)
         put(screen, 4)
         put(RAM + 0x57A, 4)
+        put(RAM + 0x57B, 12)
+        put(RAM + 0x58E, 1)  # INT, the host fixture's starting DIN source
         stock.mem_write(bpm, struct.pack("<H", 120))
 
     def read_native(*args):
         return [tuple(map(int, line.split())) for line in native(*args).splitlines()]
 
     hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
-             for addr in (0x08012024, 0x080215F0, 0x08021340)]
+             for addr in (0x080215F0, 0x08021340, 0x0801B5EE, 0x0801BB16, 0x08019574)]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, menu_row, begin=0x08012024, end=0x08012024))
     hooks.append(stock.hook_add(UC_HOOK_CODE, knob_event, begin=0x080207D8, end=0x080207D8))
     try:
         for slot in (0, 1, 2, 15):
@@ -529,14 +567,25 @@ def check_menu_controls(stock, pristine, image, native):
             put(RAM + 0x1057A, 0)
             assert get(screen) == 20
             expected = []
-            for address, bias in ((current + 0x10, 1), (current + 0x11, 1), (RAM + 0x57A, -4)):
+            for index in range(14):
+                assert get(field) == index and not get(edit)
+                label, initial = global_row
                 call(stock, 0x0801F87A, 14)  # Encoder press
-                pressed = get(edit)
-                call(stock, 0x08022640, 1)  # Encoder step
+                assert get(edit)
+                steps = 220 if index == 4 else 25
+                for _ in range(steps):
+                    call(stock, 0x08022640, 0xFFFFFFFF)
+                minimum = global_row[1]
+                for _ in range(steps):
+                    call(stock, 0x08022640, 1)
+                maximum = global_row[1]
                 call(stock, 0x0801F87A, 14)
-                expected.append((pressed, get(address) + bias, get(edit)))
+                assert not get(edit)
+                expected.append("|".join((label, initial, minimum, maximum)))
                 call(stock, 0x08022640, 1)
-            assert read_native("global-menu", slot) == expected, slot
+            assert get(field) == 13
+            actual = native("global-menu", slot).splitlines()
+            assert actual == expected, (slot, actual, expected)
 
         for held in (0, 1):
             for decreasing in (0, 1):
@@ -570,7 +619,7 @@ def check_menu_controls(stock, pristine, image, native):
         for hook in hooks:
             stock.hook_del(hook)
         stock.mem_write(RAM, pristine)
-    print("Global encoder in 4 profiles and 64 Arp knob traces match v1.43 menu and parameter state")
+    print("14 Global rows and bounds in 4 profiles plus 64 Arp knob traces match v1.43")
 
 
 def main():

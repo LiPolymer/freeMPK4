@@ -54,6 +54,13 @@ struct View {
     const HostParameter* hostParameter;
 };
 
+struct GlobalSettings {
+    Byte pedal = 0;  // Norm
+    Byte din = 1;    // INT
+    bool valid() const { return pedal < 2 && din < 2; }
+    bool operator!=(const GlobalSettings& other) const { return pedal != other.pedal || din != other.din; }
+};
+
 class Controller {
 public:
     using Presets = std::array<Program, programCount>;
@@ -71,7 +78,9 @@ public:
     bool bootloaderRequested() const { return bootloaderRequested_; }
     int takeScreenRequest();
     Byte deviceId() const { return deviceId_; }
-    void initPedal(bool high) { pedalPolarity_ = pedalHigh_ = high; pedalKnown_ = true; }
+    void initPedal(bool high);
+    void restoreGlobals(GlobalSettings settings) { globals_ = savedGlobals_ = settings; }
+    GlobalSettings confirmedGlobals() const { return savedGlobals_; }
     void setCurve(unsigned index, const std::array<std::uint16_t, 5>& values)
     {
         if (index < curves_.size()) curves_[index] = values;
@@ -147,7 +156,7 @@ private:
         std::uint32_t cycle = 0, step = 0, interval = 0;
     };
 
-    void load(unsigned index);
+    void load(unsigned index, bool claimScreen = false);
     void activateProgram(const Program& program);
     void save(unsigned index);
     void show(Screen screen);
@@ -170,6 +179,7 @@ private:
     void sysexCommand(unsigned cable, const Byte* data, unsigned n);
     void hostFeedback(unsigned cable, const UsbMidiPacket& packet);
     void screenStatus(unsigned cable, Byte profile);
+    void screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size);
     void refreshScreen();
     void notifyProgramChange();
     void button(unsigned index, bool down);
@@ -188,8 +198,10 @@ private:
     void soundArpNote(Byte pitch, Byte velocity, unsigned length);
     Notes mappedNotes(unsigned index, Byte velocity) const;
     void knob(unsigned index, int delta);
+    void setKnobMode(Byte mode);
     void adjustArpKnob(unsigned index, int delta);
     void changeOctave(int delta);
+    void updateSustain();
     void setClockSource(Byte source);
     void advanceButtonLights();
     void setTempo(int bpm);
@@ -259,15 +271,15 @@ private:
     bool arpEven_ = true, repeatEven_ = true;
     bool usbOnline_ = false, externalRunning_ = false, skipFirstClock_ = false, tapSeen_ = false;
     bool metronomeSounding_ = false;
-    bool editing_ = false, shift_ = false, sustain_ = false, pedalPolarity_ = true;
+    bool editing_ = false, shift_ = false, sustain_ = false;
     bool pedalKnown_ = false, pedalHigh_ = false, arpHeld_ = false, repeatHeld_ = false;
     std::uint32_t arpPress_ = 0, repeatPress_ = 0;
     bool arpHoldUsed_ = false, repeatHoldUsed_ = false;
     bool temporaryMenu_ = false, octaveFlashing_ = false, tapFlashing_ = false;
     bool arpFlashing_ = false, repeatFlashing_ = false;
-    Byte pedalSetting_ = 0;
+    GlobalSettings globals_, savedGlobals_;
     Screen screen_ = Screen::home;
-    Byte bank_ = 0, octave_ = 4, padMode_ = 0, keyCurve_ = 1, dinSrc_ = 0, transpose_ = 0;
+    Byte bank_ = 0, octave_ = 4, padMode_ = 0, keyCurve_ = 1, transpose_ = 0;
     Byte arp_ = 0, latch_ = 0, repeat_ = 0, full_ = 0, metronome_ = 0, extClock_ = 0;
     Byte arpDiv_ = 2, arpMode_ = 0, arpOct_ = 0, arpGate_ = 50, arpSwing_ = 50;
     Byte repeatDiv_ = 2, repeatGate_ = 50;

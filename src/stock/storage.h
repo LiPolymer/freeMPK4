@@ -16,7 +16,8 @@
 #define STORAGE_PATTERN_SLOTS 16
 #endif
 enum { STORAGE_SLOT_SETTINGS = 0, STORAGE_SLOT_SCRATCH = 1, STORAGE_SLOT_PATTERN0 = 2 };
-#define STORAGE_SLOTS (STORAGE_SLOT_PATTERN0 + STORAGE_PATTERN_SLOTS)
+enum { STORAGE_SLOT_GLOBAL = STORAGE_SLOT_PATTERN0 + STORAGE_PATTERN_SLOTS };
+#define STORAGE_SLOTS (STORAGE_SLOT_GLOBAL + 1)
 
 #define STORAGE_SECTOR      0x800u                          /* AT32F405xC erase unit, 2 KiB */
 #define STORAGE_HEADER      24u                             /* per-sector header, see storage.c */

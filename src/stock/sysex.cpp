@@ -15,6 +15,7 @@ constexpr Byte midiStart = 0xf0;
 constexpr Byte midiEnd = 0xf7;
 constexpr unsigned dinCable = 4;
 constexpr unsigned profileForCable[] = {0, 1, 0, 2};
+constexpr unsigned programForProfile[] = {1, 0, 15};
 
 bool isEnd(unsigned cin) { return cin >= 5 && cin <= 7; }
 
@@ -37,7 +38,7 @@ void Controller::receive(const UsbMidiPacket& packet)
     const unsigned cin = packet[0] & 15;
     const auto length = midiLength(cin);
     if (!length || cable >= UsbMidi::hostToDeviceCables) return;
-    if (cable == dinCable || (cable == 0 && dinSrc_ != 0)) {
+    if (cable == dinCable || (cable == 0 && !globals_.din)) {
         auto out = packet;
         out[0] = static_cast<Byte>((dinCable << 4) | cin);
         din_.push(out);
@@ -110,6 +111,40 @@ void Controller::refreshScreen()
     screenActivity_ = screenPing_ = clockTime_;
 }
 
+void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload, unsigned size)
+{
+    const bool enable = command == 0x1c;
+    if (!size) {
+        if (!enable) {
+            screenStatus(cable, hostProfile() + 1);
+            if (!cable || cable == activeHostCable()) refreshScreen();
+        }
+        return;
+    }
+    if ((size != 1 && size != 17) || payload[0] > 3) return;
+
+    const Byte profile = payload[0];
+    if (profile) {
+        if (size == 17) std::copy_n(payload + 1, 16, hostNames_[profile - 1].begin());
+        if (profile == 3 && (enable || cable == 3)) nksAvailable_ = true;
+        if (enable && selected_ != programForProfile[profile - 1])
+            load(programForProfile[profile - 1], true);
+        if (profile == hostProfile() + 1) {
+            screenOwner_ = profile;
+            refreshScreen();
+        }
+    } else if (enable) {
+        const Byte released = cable ? profileForCable[cable] + 1 : hostProfile() + 1;
+        if (released) hostLines_[released - 1].fill({});
+        if (screenOwner_ == released) screenOwner_ = 0;
+        if (released == 3) {
+            nksAvailable_ = false;
+            if (selected_ == programForProfile[2]) load(programForProfile[0]);
+        }
+    }
+    if (enable) screenStatus(cable, profile ? screenOwner_ : 0);
+}
+
 void Controller::notifyProgramChange()
 {
     if (!usbOnline_) return;
@@ -156,9 +191,6 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     const Byte* payload = data + 7;
     const auto profile = profileForCable[cable];
     const Byte activeProfile = hostProfile() + 1;
-    // The Main port can configure the device. Host ports can only write
-    // live knob state while their program is active.
-    const bool canWriteKnobs = cable == 0 || cable == activeHostCable();
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
@@ -169,7 +201,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.text[chars] = 0;
             line.updatedAt = now_;
             hostLabelRow_[profile] = payload[1];
-            refreshScreen();
+            if (cable == activeHostCable()) refreshScreen();
         }
         break;
     case 0x11:
@@ -181,11 +213,11 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.background = rgb565(colour >> 16, colour >> 8, colour);
             line.alignment = 1;
             line.updatedAt = now_;
-            refreshScreen();
+            if (cable == activeHostCable()) refreshScreen();
         }
         break;
     case 0x12:
-        if (canWriteKnobs && size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
+        if (size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
         break;
     case 0x13: {
         const auto index = size == 1 ? payload[0] : keyCurve_;
@@ -208,7 +240,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             line.foreground = packed565(payload + 3);
             line.background = packed565(payload + 6);
             line.updatedAt = now_;
-            refreshScreen();
+            if (cable == activeHostCable()) refreshScreen();
         }
         break;
     case 0x15:
@@ -216,32 +248,12 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
             auto& line = hostLines_[profile][payload[0]];
             line.text[0] = 0;
             line.font = 2 * payload[1];
-            refreshScreen();
+            if (cable == activeHostCable()) refreshScreen();
         }
         break;
     case 0x19:
     case 0x1c:
-        if (!size) {
-            if (command == 0x19) {
-                screenStatus(cable, activeProfile);
-                refreshScreen();
-            }
-        } else if (size == 1 || size == 17) {
-            const Byte request = payload[0];
-            if (size == 17 && request >= 1 && request <= 3)
-                std::copy_n(payload + 1, 16, hostNames_[request - 1].begin());
-            if (request == 3 && cable == 3) nksAvailable_ = true;
-            if (request && request == activeProfile) {
-                screenOwner_ = request;
-                refreshScreen();
-            } else if (!request && command == 0x1c) {
-                if (screenOwner_) hostLines_[screenOwner_ - 1].fill({});
-                if (cable == 3) nksAvailable_ = false;
-                screenOwner_ = 0;
-            }
-            if (command == 0x1c)
-                screenStatus(cable, screenOwner_ == activeProfile ? activeProfile : 0);
-        }
+        screenCommand(cable, command, payload, size);
         break;
     case 0x1d:
         if (cable && size == 128) {
@@ -262,10 +274,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         break;
     case 0x2c:
         if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
-        if (canWriteKnobs && size == 1 && payload[0] < 2) {
-            for (unsigned i = 0; i < knobValues_.size(); ++i)
-                current_.bytes[Program::knobOffset(i) + 3] = payload[0];
-        }
+        if (size == 1 && payload[0] < 2) setKnobMode(payload[0]);
         break;
     case 0x2d:
         if (!size) {

@@ -26,17 +26,23 @@ enum ArpField : unsigned {
     arpMutationField, arpRandomField, arpClockField, arpGateField, arpFreezeField, arpFreezeChannelField,
     arpLatchField, arpFieldCount
 };
-constexpr unsigned globalTempoField = 4;
+enum GlobalField : unsigned {
+    globalMidiField, globalPadField, globalOctaveField, globalTransposeField, globalTempoField,
+    globalTapsField, globalAftertouchField, globalToggleField, globalFullVelocityField,
+    globalTransportField, globalCurveField, globalKnobModeField, globalSustainField, globalDinField,
+    globalFieldCount
+};
 constexpr unsigned divisionTicks[] = {96, 64, 48, 32, 24, 16, 12, 8};
 constexpr unsigned pulsesPerQuarter = 96;
 constexpr unsigned pulsePeriodNumerator = 60u * 50000 * 256 / pulsesPerQuarter;
 constexpr const char* divisionNames[] = {"1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T"};
 constexpr const char* onOff[] = {"Off", "On"};
 constexpr const char* syncModes[] = {"Int", "Ext"};
-constexpr const char* dinModes[] = {"Int", "USB"};
+constexpr const char* dinModes[] = {"USB", "INT"};
+constexpr const char* sustainModes[] = {"Norm", "Inv"};
+constexpr const char* transportModes[] = {"nOff", "wOff"};
 constexpr const char* curves[] = {"Light", "Norm", "Heavy"};
 constexpr const char* pressureModes[] = {"Off", "Chan", "Poly"};
-constexpr const char* toggleModes[] = {"Mom", "Toggle"};
 constexpr const char* knobModes[] = {"Abs", "Rel"};
 constexpr const char* arpModes[] = {"UP", "DWN", "EXC", "INC", "ORD", "RND", "Chord"};
 constexpr const char* roots[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
@@ -178,7 +184,7 @@ void Controller::send(unsigned cable, Byte status, int first, int second)
 void Controller::performance(Byte status, int first, int second)
 {
     send(mainPort, status, first, second);
-    if (dinSrc_ == 0) send(dinPort, status, first, second);
+    if (globals_.din) send(dinPort, status, first, second);
 }
 
 void Controller::sendRoutes(Byte routes, Byte status, int first, int second)
@@ -193,14 +199,19 @@ Byte Controller::padRoutes() const
     const auto route = current_.bytes[0x10e];
     const unsigned usbRoutes = (1u << mainPort) | (route < 3 ? 2u << route : 0u);
     const unsigned muted = padMuteRoute_ ? 1u << (padMuteRoute_ - 1) : 0u;
-    return (usbRoutes & ~muted) | (dinSrc_ == 0 ? 1u << dinPort : 0u);
+    return (usbRoutes & ~muted) | (globals_.din ? 1u << dinPort : 0u);
 }
 
-void Controller::load(unsigned index)
+void Controller::load(unsigned index, bool claimScreen)
 {
     if (index >= presets_.size()) return;
+    if (index != selected_) {
+        screenOwner_ = 0;
+        padMuteRoute_ = 0;
+    }
     selected_ = index;
     activateProgram(presets_[index]);
+    if (claimScreen) screenOwner_ = hostProfile() + 1;
     notifyProgramChange();
 }
 
@@ -258,7 +269,7 @@ Controller::Notes Controller::mappedNotes(unsigned index, Byte velocity) const
         if (!nonScale_) root = matchScale(root, scaleRoot_, mask);
     }
 
-    notes.velocity = velocity;
+    notes.velocity = current_.bytes[0x19] == 1 ? current_.bytes[0x1a] : velocity;
     notes.pitch[notes.count++] = static_cast<Byte>(root);
     if (!chord_) return notes;
 
@@ -569,11 +580,17 @@ void Controller::knob(unsigned index, int delta)
     const int relative = delta < 0 ? 128 + std::max(-63, delta) : std::min(63, delta);
     const auto data = config.relative ? relative : value;
     const auto route = current_.bytes[0x10f];
-    if (dinSrc_ == 0) send(dinPort, 0xb0, config.cc, data);
+    if (globals_.din) send(dinPort, 0xb0, config.cc, data);
     if (route == 0 || route == 2 || route == 3) send(mainPort, 0xb0, config.cc, data);
     if (route >= 1 && route <= 3) send(route, 0xb0, config.cc, data);
     lastKnob_ = index;
     parameterExpires_ = now_ + 1500;
+}
+
+void Controller::setKnobMode(Byte mode)
+{
+    for (unsigned i = 0; i < knobValues_.size(); ++i)
+        current_.bytes[Program::knobOffset(i) + 3] = mode;
 }
 
 void Controller::adjustArpKnob(unsigned index, int delta)
@@ -624,6 +641,21 @@ void Controller::setClockSource(Byte source)
     resetClock();
 }
 
+void Controller::initPedal(bool high)
+{
+    pedalKnown_ = true;
+    pedalHigh_ = high;
+    sustain_ = pedalHigh_ == (globals_.pedal != 0);
+}
+
+void Controller::updateSustain()
+{
+    const bool pressed = pedalHigh_ == (globals_.pedal != 0);
+    if (!pedalKnown_ || sustain_ == pressed) return;
+    sustain_ = pressed;
+    performance(0xb0 | channel(current_.bytes[0x10]), 64, sustain_ ? 127 : 0);
+}
+
 void Controller::buttonCc(Byte control, bool down)
 {
     const auto value = down ? 127 : 0;
@@ -636,7 +668,7 @@ void Controller::buttonCc(Byte control, bool down)
     const bool transport = control >= 73 && control <= 78;
     if (transport || control == 82) {
         if (transport && !down && current_.bytes[0x1b] != 1) return;
-        if (!shift_ && control >= 76 && control <= 78 && dinSrc_ == 0)
+        if (!shift_ && control >= 76 && control <= 78 && globals_.din)
             send(dinPort, 0xb0, control, value);
         send(dawPort, 0xb0, control, value);
     } else {
@@ -765,10 +797,9 @@ void Controller::input(const InputEvent& event, std::uint32_t now)
         } else performance(0xb0 | ch, 1, event.delta);
         break;
     case InputKind::pedal: {
+        if (!pedalKnown_) { initPedal(event.value); break; }
         pedalHigh_ = event.value;
-        if (!pedalKnown_) { pedalKnown_ = true; pedalPolarity_ = pedalHigh_; break; }
-        sustain_ = pedalHigh_ != pedalPolarity_;
-        performance(0xb0 | ch, 64, sustain_ ? 127 : 0);
+        updateSustain();
         break;
     }
     default: break;
@@ -790,7 +821,7 @@ void Controller::show(Screen screen)
 unsigned Controller::settingCount() const
 {
     switch (screen_) {
-    case Screen::global: return 10;
+    case Screen::global: return globalFieldCount;
     case Screen::arp: return arpFieldCount;
     case Screen::repeat: return 3;
     case Screen::chord: return 5;
@@ -810,10 +841,14 @@ Controller::Setting Controller::setting(Screen screen, unsigned field) const
         const Setting options[] = {
             {"MidiCh", &p[0x10], 0, 15, 1, nullptr}, {"PadCh", &p[0x11], 0, 15, 1, nullptr},
             {"Oct", &octave_, 0, 8, -4, nullptr}, {"KTrns", &transpose_, -12, 12, 0, nullptr},
-            {"Tempo", nullptr, 30, 240, 0, nullptr}, {"Sust", &pedalSetting_, 0, 1, 0, onOff},
-            {"Toggle", &p[0x17], 0, 1, 0, toggleModes}, {"KbdCrv", &keyCurve_, 0, 2, 0, curves},
-            {"DINsrc", &dinSrc_, 0, 1, 0, dinModes}, {"Aft", &p[0x15], 0, 2, 0, pressureModes},
+            {"Tempo", nullptr, 30, 240, 0, nullptr}, {"Taps", &p[0x14], 2, 4, 0, nullptr},
+            {"Aft", &p[0x15], 0, 2, 0, pressureModes}, {"Toggle", &p[0x17], 0, 1, 0, onOff},
+            {"FullVel", &p[0x19], 0, 1, 0, onOff}, {"Trnspt", &p[0x1b], 0, 1, 0, transportModes},
+            {"KbdCrv", &keyCurve_, 0, 2, 0, curves},
+            {"KnobM", &p[Program::knobOffset(0) + 3], 0, 1, 0, knobModes},
+            {"Sust", &globals_.pedal, 0, 1, 0, sustainModes}, {"DINsrc", &globals_.din, 0, 1, 0, dinModes},
         };
+        static_assert(std::size(options) == globalFieldCount);
         return options[field];
     }
     case Screen::arp: {
@@ -909,11 +944,19 @@ void Controller::adjustSetting(const Setting& s, int delta)
     if (s.value == &freeze_) { setFreeze(value); return; }
     if (s.value == &octave_) { changeOctave(value - octave_); return; }
     if (s.value == &extClock_) { setClockSource(value); return; }
+    if (s.value == &current_.bytes[Program::knobOffset(0) + 3] && screen_ == Screen::global) {
+        if (value != *s.value) setKnobMode(value);
+        return;
+    }
+    if (s.value == &current_.bytes[0x14] && value != *s.value) {
+        tapSeen_ = false;
+        tapCount_ = tapIndex_ = 0;
+    }
     if (s.value == &current_.bytes[0x10] || s.value == &current_.bytes[0x11] ||
-        s.value == &dinSrc_) silence();
+        (s.value == &globals_.din && value != globals_.din)) silence();
     *const_cast<Byte*>(s.value) = static_cast<Byte>(value & 127);
     if (s.value == &keyCurve_) current_.bytes[0x1c] = keyCurve_;
-    if (s.value == &pedalSetting_) pedalPolarity_ = value == 0;
+    if (s.value == &globals_.pedal) updateSustain();
     if (s.value == &latch_ && !value) { setFreeze(false); arpKeys_ = keys_; }
     if (screen_ == Screen::arp) arpSequenceDirty_ = true;
     if (s.value == &arpDiv_ || s.value == &arpSwing_ || s.value == &patternEnabled_) resetArpStep();
@@ -942,7 +985,13 @@ void Controller::enter()
         patternSave_ = 0;
         editing_ = false;
     }
-    else if (settingCount()) editing_ = !editing_;
+    else if (settingCount()) {
+        if (screen_ == Screen::global && editing_) {
+            if (field_ == globalSustainField) savedGlobals_.pedal = globals_.pedal;
+            if (field_ == globalDinField) savedGlobals_.din = globals_.din;
+        }
+        editing_ = !editing_;
+    }
 }
 
 unsigned Controller::activeHostCable() const

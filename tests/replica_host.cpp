@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -269,7 +270,7 @@ void hostSmoke()
 void hostKnobHandoff()
 {
     for (const unsigned cable : {2u, 3u}) {
-        for (const bool hostSelect : {true, false}) {
+        for (const unsigned entry : {0u, 1u, 2u}) {
             Controller c;
             c.begin(defaults(), 0);
             c.setUsb(true);
@@ -290,12 +291,13 @@ void hostKnobHandoff()
             hostCommand(c, 1, 0x2c, {1});
             turnAndCheck(0, 1, 1, 0x1b);
             turnAndCheck(0, -1, 127, 0x1b);
+            hostCommand(c, 1, 0x12, {0, 95});
 
             const Byte screenProfile = cable == 2 ? 1 : 3;
-            if (hostSelect) {
-                hostCommand(c, cable, 0x2d, {screenProfile});
-            } else {
-                if (cable == 3) hostCommand(c, cable, 0x1c, {screenProfile});
+            if (entry == 0) hostCommand(c, cable, 0x2d, {screenProfile});
+            if (entry == 1) {
+                hostCommand(c, cable, 0x19, {screenProfile});
+                assert(c.selected() == 0);
                 press(c, Button::daw, 10);
             }
             hostCommand(c, cable, 0x1c, {screenProfile});
@@ -304,45 +306,63 @@ void hostKnobHandoff()
             turnAndCheck(0, 1, 1, cableCin);
             turnAndCheck(0, 1, 2, cableCin);
 
-            // Simulate a DAW request arriving after another host takes over.
-            hostCommand(c, cable, 0x12, {0, 64});
-            hostCommand(c, 1, 0x2c, {1});
+            // Configuration still works through the DAW cable in Plugin and NKS.
+            hostCommand(c, 1, 0x12, {0, 64});
+            hostCommand(c, cable, 0x1c, {screenProfile});
+            clear(c);
             turnAndCheck(0, 1, 65, cableCin);
             turnAndCheck(0, -1, 64, cableCin);
-            hostCommand(c, 1, 0x12, {0, 127});
+            hostCommand(c, 1, 0x2c, {1});
+            turnAndCheck(0, -1, 127, cableCin);
+            hostCommand(c, 1, 0x2c, {0});
+            hostCommand(c, 1, 0x12, {0, 64});
             turnAndCheck(0, -1, 63, cableCin);
             for (Byte knob = 1; knob < 8; ++knob) {
                 hostCommand(c, cable, 0x12, {knob, 64});
                 turnAndCheck(knob, -1, 63, cableCin);
             }
 
-            hostCommand(c, cable, 0x2c, {1});
-            turnAndCheck(0, -1, 127, cableCin);
-            hostCommand(c, 0, 0x2c, {0});
-            hostCommand(c, 0, 0x12, {0, 64});
-            turnAndCheck(0, -1, 63, cableCin);
-
-            press(c, Button::daw, 10);
-            assert(c.selected() == 0);
+            hostCommand(c, cable, 0x10, {0, 0, 'O', 'K'});
+            hostCommand(c, 1, 0x19, {2});
+            hostCommand(c, 1, 0x1c, {0});
+            assert(c.view().hostText && std::string_view(c.view().hostText) == "OK");
+            assert(c.selected() == (cable == 2 ? 1 : 15));
+            hostCommand(c, 1, 0x1c, {2});
+            assert(c.selected() == 0 && !c.view().hostText);
             clear(c);
-            hostCommand(c, cable, 0x2c, {0});
             turnAndCheck(0, 1, 1, 0x1b);
             turnAndCheck(0, -1, 127, 0x1b);
         }
     }
 
+    Controller c;
+    c.begin(defaults(), 2);
+    c.setUsb(true);
+    hostCommand(c, 0, 0x1c, {3});
+    assert(c.selected() == 15);
+    clear(c);
+    hostCommand(c, 3, 0x1c, {0});
+    assert(c.selected() == 1);
+    press(c, Button::daw, 20);
+    assert(c.selected() == 0);
+    press(c, Button::daw, 20);
+    assert(c.selected() == 1);
+    hostCommand(c, 3, 0x1c, {3});
+    assert(c.selected() == 15);
+    hostCommand(c, 3, 0x19, {1});
+    assert(c.selected() == 15);
+    hostCommand(c, 2, 0x1c, {1});
+    assert(c.selected() == 1);
+
     auto presets = defaults();
     presets[2].bytes[Program::knobOffset(1) + 3] = 1;
-    Controller user;
-    user.begin(presets, 2);
-    user.setUsb(true);
-    hostCommand(user, 0, 0x12, {0, 64});
-    hostCommand(user, 1, 0x2c, {1});
-    hostCommand(user, 2, 0x12, {0, 0});
-    turn(user, InputKind::knob, 0, -1);
-    turn(user, InputKind::knob, 1, -1);
-    assert((readUsb(user) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 63}, {0x0b, 0xb0, 25, 127}}));
-    std::puts("Four Plugin and NKS knob handoffs passed with delayed host writes, all eight knobs and return to DAW");
+    c.begin(presets, 2);
+    clear(c);
+    hostCommand(c, 3, 0x12, {0, 64});
+    turn(c, InputKind::knob, 0, -1);
+    turn(c, InputKind::knob, 1, -1);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 63}, {0x0b, 0xb0, 25, 127}}));
+    std::puts("Host claims, explicit selection, panel toggles, release, all eight CCs and cross-port writes OK");
 }
 
 void panelSmoke()
@@ -531,19 +551,129 @@ void globalMenu(unsigned slot)
     press(c, Button::loop);
     button(c, Button::shift, false, 0);
     assert(std::string_view(c.view().title) == "Global");
-    for (const auto label : {"MidiCh", "PadCh", "Oct"}) {
-        assert(std::string_view(c.view().parameter) == label && !c.view().editing);
+    const auto displayValue = [](const View& view) {
+        return view.displayValue ? std::string(view.displayValue) : std::to_string(view.value);
+    };
+    for (unsigned field = 0; field < 14; ++field) {
+        const auto row = c.view();
+        assert(!row.editing && (row.nextParameter != nullptr) == (field < 13));
+        const auto initial = displayValue(row);
         button(c, Button::encoder, true, 10);
         const auto pressed = c.view().editing;
         button(c, Button::encoder, false, 20);
-        assert(c.view().editing == pressed);
-        turn(c, InputKind::encoder, 0, 1, 30);
+        assert(pressed && c.view().editing);
+        const unsigned steps = field == 4 ? 220 : 25;
+        for (unsigned i = 0; i < steps; ++i) turn(c, InputKind::encoder, 0, -1, 30);
+        const auto minimum = displayValue(c.view());
+        for (unsigned i = 0; i < steps; ++i) turn(c, InputKind::encoder, 0, 1, 35);
+        const auto maximum = displayValue(c.view());
         press(c, Button::encoder, 40);
-        std::printf("%d %d %d\n", pressed, c.view().value, c.view().editing);
+        assert(!c.view().editing);
+        std::printf("%s|%s|%s|%s\n", row.parameter, initial.c_str(), minimum.c_str(), maximum.c_str());
         turn(c, InputKind::encoder, 0, 1, 50);
     }
+    assert(std::string_view(c.view().parameter) == "DINsrc");
     press(c, Button::daw, 60);
     assert(c.view().title[0] == 0 && c.selected() == slot);
+}
+
+void globalEffects()
+{
+    Controller c;
+    auto presets = defaults();
+    presets[2].bytes[0x1a] = 103;
+    c.begin(presets, 2);
+    c.setUsb(true);
+    c.initPedal(true);
+    const auto open = [&](unsigned field) {
+        button(c, Button::shift, true, 0);
+        press(c, Button::loop);
+        button(c, Button::shift, false, 0);
+        turn(c, InputKind::encoder, 0, field);
+        press(c, Button::encoder);
+        assert(c.view().editing);
+    };
+    const auto finish = [&] {
+        press(c, Button::encoder);
+        press(c, Button::daw);
+        clear(c);
+    };
+
+    open(8);  // FullVel
+    turn(c, InputKind::encoder, 0, 1);
+    finish();
+    c.input({InputKind::keyOn, 0, 60, 0, 0}, 10);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x90, 48, 103}}));
+    c.input({InputKind::padOn, 0, 60, 0, 0}, 10);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x09, 0x99, 36, 60}}));
+    c.input({InputKind::keyOff, 0, 0, 0, 0}, 20);
+    c.input({InputKind::padOff, 0, 0, 0, 0}, 20);
+    clear(c);
+
+    press(c, Button::play);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 76, 127}}));
+    open(9);  // Trnspt
+    turn(c, InputKind::encoder, 0, 1);
+    finish();
+    press(c, Button::play);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x1b, 0xb0, 76, 127}, {0x1b, 0xb0, 76, 0}}));
+
+    open(11);  // KnobM
+    turn(c, InputKind::encoder, 0, 1);
+    finish();
+    for (unsigned i = 0; i < 8; ++i) {
+        turn(c, InputKind::knob, i, -1);
+        assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, static_cast<Byte>(24 + i), 127}}));
+    }
+    open(11);
+    turn(c, InputKind::encoder, 0, -1);
+    finish();
+    for (unsigned i = 0; i < 8; ++i) {
+        turn(c, InputKind::knob, i, 2);
+        turn(c, InputKind::knob, i, -1);
+        const auto cc = static_cast<Byte>(24 + i);
+        assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, 2}, {0x0b, 0xb0, cc, 1}}));
+    }
+
+    open(12);  // Sust
+    turn(c, InputKind::encoder, 0, 1);
+    assert(c.confirmedGlobals().pedal == 0 && c.view().sustain);
+    finish();
+    assert(c.confirmedGlobals().pedal == 1);
+    c.input({InputKind::pedal, 0, 0, 0, 0}, 100);
+    c.input({InputKind::pedal, 0, 1, 0, 0}, 200);
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 64, 0}, {0x0b, 0xb0, 64, 127}}));
+
+    open(13);  // DINsrc
+    turn(c, InputKind::encoder, 0, -1);
+    assert(c.confirmedGlobals().din == 1);
+    finish();
+    assert(c.confirmedGlobals().din == 0);
+    keyTap(c, 0);
+    assert(!readUsb(c).empty() && !c.dinOutput());
+    c.receive({0x09, 0x90, 64, 100});
+    assert((c.dinOutput() && *c.dinOutput() == UsbMidiPacket{0x49, 0x90, 64, 100}));
+
+    Controller restored;
+    restored.begin(defaults(), 2);
+    restored.restoreGlobals(c.confirmedGlobals());
+    restored.initPedal(false);
+    restored.setUsb(true);
+    restored.input({InputKind::pedal, 0, 1, 0, 0}, 200);
+    assert((readUsb(restored) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 64, 127}}));
+    assert(!restored.dinOutput());
+
+    for (const unsigned count : {2u, 3u, 4u}) {
+        c.begin(defaults(), 2);
+        open(5);  // Taps
+        turn(c, InputKind::encoder, 0, static_cast<int>(count) - 3);
+        finish();
+        for (unsigned tap = 0; tap < count; ++tap) {
+            press(c, Button::tap, 1000 + 400 * tap);
+            assert(c.view().tempo == (tap + 1 == count ? 150 : 120));
+        }
+    }
+    std::puts("Global effects: taps, key and Pad velocities, transport, eight knobs, pedal and DIN OK");
 }
 
 void arpKnob(unsigned index, bool held, bool decreasing, bool reverse)
@@ -982,6 +1112,7 @@ int main(int argc, char** argv)
     if (command == "button-lights") buttonLights();
     if (command == "startup-lights") startupLights();
     if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));
+    if (command == "global-effects") globalEffects();
     if (command == "arp-knob" && argc == 6)
         arpKnob(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5]));
     if (command == "button-trace" && argc == 3) buttonTrace(std::atoi(argv[2]));

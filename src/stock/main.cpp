@@ -18,12 +18,14 @@ using namespace mpk4::stock;
 
 constexpr unsigned selectedSlot = programCount;
 constexpr unsigned patternsSlot = selectedSlot + 1;
-static_assert(patternsSlot < STORAGE_SLOTS && sizeof(PatternBank) <= STORAGE_PART_BYTES);
+static_assert(patternsSlot < STORAGE_SLOT_GLOBAL && sizeof(PatternBank) <= STORAGE_PART_BYTES);
+static_assert(sizeof(GlobalSettings) == 2);
 Controller controller;
 ScreenDump screenDump;
 Controller::Presets presets;
 Program pendingProgram;
 PatternBank pendingPatterns;
+GlobalSettings flashGlobals, pendingGlobals;
 Byte pendingSelection;
 unsigned flashSelection;
 int saving = -1;
@@ -76,6 +78,15 @@ void readPatterns()
     controller.restorePatterns(bank);
 }
 
+GlobalSettings readGlobals()
+{
+    GlobalSettings settings;
+    if (storage_read(STORAGE_SLOT_GLOBAL, &settings, sizeof settings) == sizeof settings && settings.valid())
+        return settings;
+    const auto* stock = reinterpret_cast<const Byte*>(0x0803f857);
+    return {static_cast<Byte>(stock[0] < 2 ? stock[0] : 0), static_cast<Byte>(stock[1] < 2 ? stock[1] : 1)};
+}
+
 void serviceStorage()
 {
     storage_poll(inputs_idle_ms() >= 25);
@@ -85,7 +96,8 @@ void serviceStorage()
             if (saving == patternsSlot) {
                 const auto& bank = controller.patternBank();
                 if (__builtin_memcmp(&bank, &pendingPatterns, sizeof bank) == 0) controller.patternSaveCompleted();
-            } else if (saving == selectedSlot) flashSelection = pendingSelection;
+            } else if (saving == STORAGE_SLOT_GLOBAL) flashGlobals = pendingGlobals;
+            else if (saving == selectedSlot) flashSelection = pendingSelection;
             else if (pendingProgram.bytes == controller.preset(saving).bytes) controller.saveStarted(saving);
         }
         saving = -1;
@@ -98,6 +110,10 @@ void serviceStorage()
     } else if (controller.selected() != flashSelection) {
         pendingSelection = static_cast<Byte>(controller.selected());
         if (storage_write(selectedSlot, &pendingSelection, 1) == STORAGE_OK) saving = selectedSlot;
+    } else if (controller.confirmedGlobals() != flashGlobals) {
+        pendingGlobals = controller.confirmedGlobals();
+        if (storage_write(STORAGE_SLOT_GLOBAL, &pendingGlobals, sizeof pendingGlobals) == STORAGE_OK)
+            saving = STORAGE_SLOT_GLOBAL;
     } else if (controller.patternSavePending()) {
         pendingPatterns = controller.patternBank();
         if (storage_write(patternsSlot, &pendingPatterns, sizeof pendingPatterns) == STORAGE_OK) saving = patternsSlot;
@@ -116,6 +132,8 @@ int main()
     flashSelection = readSelection();
     controller.begin(presets, flashSelection);
     readPatterns();
+    flashGlobals = readGlobals();
+    controller.restoreGlobals(flashGlobals);
     for (unsigned i = 0; i < 3; ++i) controller.setCurve(i, Controls::keyCurve(i));
     controller.initPedal(Controls::pedalPinHigh());
     controller.setSerial(Board::serial());
