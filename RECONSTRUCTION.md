@@ -6,8 +6,8 @@
 
 | 路径 | 用途 |
 | --- | --- |
-| `src/stock/` | 演奏状态机、板载菜单、MIDI 路由、SysEx、预设与持久化 |
-| `lib/mpk4-bsp/` | 从所给 BSP 延伸的本地库，提供硬件抽象、USB 描述符和输入处理 |
+| `src/firmware/` | 演奏状态机、板载菜单、MIDI 路由、SysEx、预设与持久化策略 |
+| `lib/mpk4-bsp/` | 从所给 BSP 延伸的本地库，提供硬件抽象、USB 描述符、输入处理和 Flash 槽存储 |
 | `.pio/build/mpk4/firmware.elf` | ARM ELF，包含用于核对的符号 |
 | `.pio/build/mpk4/firmware.bin` | 裸应用，链接基址 `0x0800C000` |
 | `.pio/build/mpk4/mpk4_app_package.bin` | 给 `tools/mpk4_flash.py` 的应用包，结合原厂 v1.43 文件生成整片镜像 |
@@ -68,8 +68,8 @@ USB 设备资料以 v1.43 启动后 RAM `0x20000724` 起的数据为准，Pad �
 - r22 将 SIC／NKS 旋钮弹窗对齐 r21 的本地显示风格。深青顶栏显示宿主名称，下面依次显示浅蓝参数名和亮白参数值。太长的标题缩为小字，以显示完整的 16 字节。离线回归覆盖长标题、值更新及约 1.5 秒后恢复宿主画面。
 - r23 对照原厂 `0x08021340 → 0x08011E2A → 0x08011E68` 补上 Pitch／Modulation 浮层。Pitch 显示五位数及双向幅度条，Modulation 显示三位数及单向幅度条。量化值变化时刷新，持续约 3 秒。Pad 沿用原厂编号 `PAD-1` 至 `PAD-16`，Note／CC 普通松手保留画面，压力更新和 Note Repeat 实际起音可刷新。Poly Aftertouch 松手可显示 `000`，复刻按对应 Pad 的压力记录判定。绝对旋钮到达限位后继续转动时仍能显示末端值。
 - r23 将独立的宿主旋钮弹窗限定在 DAW 接管且目标旋钮有名称的情况。SIC／NKS 继续绘制宿主逐行下发的内容。按原厂镜像的面板输入与显示函数回放核对；真实宿主发包及多 Pad 压力并发的扫描顺序仍需实机核对。
-- r24 的屏幕字形来自提供的 QuestSquare 15px BDF，嵌入其中 95 个可打印 ASCII 字形。小字按原点阵绘制，大字按 2 倍放大。宽度计算使用 BDF 的字距，宿主行的覆盖判定按字体的实际高度重新计算。可用 `python tools/bdf_to_panel_font.py quest-square--QuestSquare-15px.bdf.gz src/stock/panel_font.hpp` 重建字形表。
-- r25 的屏幕字形换成提供的 Bitcount Single Regular 10px BDF。可打印 ASCII 的字框高 8 像素，1 倍用于小字，2 倍用于大字。沿用 r24 的字距和行覆盖计算。运行 `python tools/bdf_to_panel_font.py bitcount--BitcountSingle-Regular-10px.bdf.gz src/stock/panel_font.hpp` 可重建字形表。
+- r24 的屏幕字形来自提供的 QuestSquare 15px BDF，嵌入其中 95 个可打印 ASCII 字形。小字按原点阵绘制，大字按 2 倍放大。宽度计算使用 BDF 的字距，宿主行的覆盖判定按字体的实际高度重新计算。可用 `python tools/bdf_to_panel_font.py quest-square--QuestSquare-15px.bdf.gz src/firmware/panel_font.hpp` 重建字形表。
+- r25 的屏幕字形换成提供的 Bitcount Single Regular 10px BDF。可打印 ASCII 的字框高 8 像素，1 倍用于小字，2 倍用于大字。沿用 r24 的字距和行覆盖计算。运行 `python tools/bdf_to_panel_font.py bitcount--BitcountSingle-Regular-10px.bdf.gz src/firmware/panel_font.hpp` 可重建字形表。
 - r26 在 SIC 和 NKS 互换时丢弃目标集成上次选中期间留下且尚未更新的行文字。原厂回放确认重新接管会画出该集成自己的旧行。后台已经收到的行文本仍可绘制，DAW 原有缓存可以在匹配的 `0x19` 后恢复。
 - r27 让 `DIV` 和 `SWING` 在下一时钟脉冲按当前拍位重新对齐。音序和 Pattern 的游标在门限结束时推进。原厂的调整路径是 `0x08021C40 → 0x08018A78 → 0x08019110`，随后由 `0x080174A4` 重算当前门限与下一步。`MODE` 和 `OCT` 到音序循环边界应用，`GATE` 在下一次起音生效。调参时遇到 Ratchet／Sustain 的特殊组合未逐脉冲对照。
 - r27 菜单分隔线在 x=91，值栏以原有 60 px 判定大字，完整显示等宽 Bitcount 的 `Trans`。标签和值的焦点框使用纯深青底色。

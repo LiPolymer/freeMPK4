@@ -113,6 +113,7 @@ bool Controls::read(InputEvent& event)
 }
 
 void Controls::enableRawEvents(bool enabled) { inputs_raw(enabled); }
+std::uint32_t Controls::idleMillis() { return inputs_idle_ms(); }
 std::uint32_t Controls::droppedEvents() { return inputs_dropped(); }
 std::uint32_t Controls::droppedMatrixEvents() { return matrix_dropped(); }
 bool Controls::keyDown(unsigned key) { return key < keyCount && key_down(static_cast<int>(key)); }
@@ -244,6 +245,8 @@ bool MidiClock::running() { return clk_running(); }
 std::uint32_t MidiClock::emitted() { return clk_emitted(); }
 
 bool Display::busy() { return !initialized || drawing || lcd_busy(); }
+
+const std::uint16_t* Display::framebuffer() { return lcd_framebuffer(); }
 
 std::uint16_t* Display::acquire()
 {

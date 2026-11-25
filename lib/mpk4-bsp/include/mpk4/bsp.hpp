@@ -61,6 +61,7 @@ public:
 
     static bool read(InputEvent& event);
     static void enableRawEvents(bool enabled);
+    static std::uint32_t idleMillis();
     static std::uint32_t droppedEvents();
     static std::uint32_t droppedMatrixEvents();
     static bool keyDown(unsigned key);
@@ -115,6 +116,9 @@ public:
     };
 
     static bool busy();
+
+    // Raw RGB565 words in panel transfer byte order. The caller keeps the frame stable.
+    static const std::uint16_t* framebuffer();
 
     // The canvas is valid for the callback only. False means the DMA is busy.
     template<class Draw>

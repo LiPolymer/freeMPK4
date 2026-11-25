@@ -1436,10 +1436,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / ("replica.exe" if os.name == "nt" else "replica")
         bsp = Path("lib/mpk4-bsp")
-        sources = ("src/stock/controller.cpp", "src/stock/program.cpp", "src/stock/sysex.cpp",
-                   "src/stock/panel.cpp", str(bsp / "src/display.cpp"), "tests/replica_host.cpp")
+        sources = ("src/firmware/controller.cpp", "src/firmware/program.cpp", "src/firmware/sysex.cpp",
+                   "src/firmware/panel.cpp", str(bsp / "src/display.cpp"), "tests/replica_host.cpp")
         subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-Wall", "-Wextra", "-Werror", "-O2",
-                        f"-I{bsp / 'include'}", "-Isrc/stock", f"-I{bsp / 'src/hal'}",
+                        f"-I{bsp / 'include'}", "-Isrc/firmware", f"-I{bsp / 'src/hal'}",
                         *sources, "-o", str(exe)],
                        cwd=ROOT, check=True)
         check_controller(stock, image, exe)

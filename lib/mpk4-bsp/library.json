@@ -8,6 +8,7 @@
     "srcFilter": [
       "-<*>",
       "+<src/*.cpp>",
+      "+<src/*.c>",
       "+<src/hal/*.c>",
       "+<vendor/tinyusb/src/tusb.c>",
       "+<vendor/tinyusb/src/common/tusb_fifo.c>",

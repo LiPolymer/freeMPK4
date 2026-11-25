@@ -12,13 +12,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#ifndef STORAGE_PATTERN_SLOTS
-#define STORAGE_PATTERN_SLOTS 16
+#ifdef __cplusplus
+extern "C" {
 #endif
-enum { STORAGE_SLOT_SETTINGS = 0, STORAGE_SLOT_SCRATCH = 1, STORAGE_SLOT_PATTERN0 = 2 };
-enum { STORAGE_SLOT_GLOBAL = STORAGE_SLOT_PATTERN0 + STORAGE_PATTERN_SLOTS };
-#define STORAGE_SLOTS (STORAGE_SLOT_GLOBAL + 1)
 
+#define STORAGE_SLOTS 19
 #define STORAGE_SECTOR      0x800u                          /* AT32F405xC erase unit, 2 KiB */
 #define STORAGE_HEADER      24u                             /* per-sector header, see storage.c */
 #define STORAGE_PART_BYTES  (STORAGE_SECTOR - STORAGE_HEADER) /* blob bytes per sector */
@@ -51,3 +49,7 @@ storage_result_t storage_last(void);              /* result of the last finished
 
 typedef struct { uint8_t sectors, free, live, dirty, bad; } storage_stats_t;
 storage_stats_t storage_stats(void);
+
+#ifdef __cplusplus
+}
+#endif

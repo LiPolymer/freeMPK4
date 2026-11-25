@@ -3,11 +3,7 @@
 #include "panel.hpp"
 #include "screen_dump.hpp"
 
-extern "C" {
-#include "board.h"
-#include "inputs.h"
-#include "storage.h"
-}
+#include "mpk4/storage.h"
 
 #include <algorithm>
 
@@ -16,9 +12,10 @@ namespace {
 using namespace mpk4;
 using namespace mpk4::stock;
 
-constexpr unsigned selectedSlot = programCount;
-constexpr unsigned patternsSlot = selectedSlot + 1;
-static_assert(patternsSlot < STORAGE_SLOT_GLOBAL && sizeof(PatternBank) <= STORAGE_PART_BYTES);
+constexpr int selectedSlot = programCount;
+constexpr int patternsSlot = selectedSlot + 1;
+constexpr int globalsSlot = patternsSlot + 1;
+static_assert(globalsSlot < STORAGE_SLOTS && sizeof(PatternBank) <= STORAGE_PART_BYTES);
 static_assert(sizeof(GlobalSettings) == 2);
 Controller controller;
 ScreenDump screenDump;
@@ -81,7 +78,7 @@ void readPatterns()
 GlobalSettings readGlobals()
 {
     GlobalSettings settings;
-    if (storage_read(STORAGE_SLOT_GLOBAL, &settings, sizeof settings) == sizeof settings && settings.valid())
+    if (storage_read(globalsSlot, &settings, sizeof settings) == sizeof settings && settings.valid())
         return settings;
     const auto* stock = reinterpret_cast<const Byte*>(0x0803f857);
     return {static_cast<Byte>(stock[0] < 2 ? stock[0] : 0), static_cast<Byte>(stock[1] < 2 ? stock[1] : 1)};
@@ -89,14 +86,14 @@ GlobalSettings readGlobals()
 
 void serviceStorage()
 {
-    storage_poll(inputs_idle_ms() >= 25);
+    storage_poll(Controls::idleMillis() >= 25);
     if (storage_busy()) return;
     if (saving >= 0) {
         if (storage_last() == STORAGE_OK) {
             if (saving == patternsSlot) {
                 const auto& bank = controller.patternBank();
                 if (__builtin_memcmp(&bank, &pendingPatterns, sizeof bank) == 0) controller.patternSaveCompleted();
-            } else if (saving == STORAGE_SLOT_GLOBAL) flashGlobals = pendingGlobals;
+            } else if (saving == globalsSlot) flashGlobals = pendingGlobals;
             else if (saving == selectedSlot) flashSelection = pendingSelection;
             else if (pendingProgram.bytes == controller.preset(saving).bytes) controller.saveStarted(saving);
         }
@@ -112,8 +109,8 @@ void serviceStorage()
         if (storage_write(selectedSlot, &pendingSelection, 1) == STORAGE_OK) saving = selectedSlot;
     } else if (controller.confirmedGlobals() != flashGlobals) {
         pendingGlobals = controller.confirmedGlobals();
-        if (storage_write(STORAGE_SLOT_GLOBAL, &pendingGlobals, sizeof pendingGlobals) == STORAGE_OK)
-            saving = STORAGE_SLOT_GLOBAL;
+        if (storage_write(globalsSlot, &pendingGlobals, sizeof pendingGlobals) == STORAGE_OK)
+            saving = globalsSlot;
     } else if (controller.patternSavePending()) {
         pendingPatterns = controller.patternBank();
         if (storage_write(patternsSlot, &pendingPatterns, sizeof pendingPatterns) == STORAGE_OK) saving = patternsSlot;
@@ -170,7 +167,7 @@ int main()
         }
         if (screenDump.active() && (!screenDump.atBoundary() || !controller.usbOutput())) {
             for (unsigned i = 0; i < 32; ++i) {
-                if (!UsbMidi::write(screenDump.packet(lcd_framebuffer()))) break;
+                if (!UsbMidi::write(screenDump.packet(Display::framebuffer()))) break;
                 screenDump.commitPacket();
                 if (screenDump.atBoundary()) break;
             }

@@ -95,7 +95,7 @@ def main():
     args = parser.parse_args()
 
     project = args.project.resolve()
-    app = Path("src/stock")
+    app = Path("src/firmware") if (project / "src/firmware").is_dir() else Path("src/stock")
     bsp = Path("lib/mpk4-bsp") if (project / "lib/mpk4-bsp/library.json").is_file() else Path(".")
     sources = [str(app / name) for name in APP_SOURCES] + [str(bsp / "src/display.cpp")]
     includes = (app, bsp / "include", bsp / "src/hal")
