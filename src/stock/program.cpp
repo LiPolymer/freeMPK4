@@ -15,7 +15,7 @@ Pad Program::pad(unsigned index) const
 Knob Program::knob(unsigned index) const
 {
     const auto* p = bytes.data() + knobOffset(index);
-    return {p[0], std::min(p[1], p[2]), std::max(p[1], p[2]), p[3] != 0};
+    return {p[0], std::min(p[1], p[2]), std::max(p[1], p[2]), p[3]};
 }
 
 bool Program::valid() const

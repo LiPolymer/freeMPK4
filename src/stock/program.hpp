@@ -15,7 +15,7 @@ struct Pad {
 
 struct Knob {
     int cc, low, high;
-    bool relative;
+    std::uint8_t mode;
 };
 
 struct Program {

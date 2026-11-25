@@ -107,7 +107,6 @@ void Controller::begin(const Presets& presets, unsigned index)
     hostPadColours_.fill({});
     hostPadModes_.fill(6);
     preferNks_ = false;
-    clearNksKnobModes();
     load(index < programCount ? index : 0);
     hostAutoSelectPending_ = true;
 }
@@ -158,7 +157,6 @@ void Controller::setUsb(bool online)
     hostPadModes_.fill(6);
     screenClaim_ = screenOwner_ = padMuteRoute_ = 0;
     hostStates_.fill(HostState::unknown);
-    clearNksKnobModes();
     if (!online) hostAutoSelectPending_ = true;
     parameterExpires_ = now_;
     if (!online && extClock_) resetClock();
@@ -218,7 +216,6 @@ void Controller::load(unsigned index, bool claimScreen)
     selected_ = index;
     if (index == 1 || index == 15) preferNks_ = index == 15;
     activateProgram(presets_[index]);
-    applyNksKnobModes();
     const Byte profile = hostProfile() + 1;
     if (claimScreen) screenClaim_ = profile;
     // Stock retains the last handshake, but a normal NKS load disables its screen.
@@ -584,12 +581,13 @@ void Controller::knob(unsigned index, int delta)
         return;
     }
     const auto config = current_.knob(index);
+    if (config.mode > 1) return;
     auto& value = knobValues_[index];
     const auto next = static_cast<Byte>(std::clamp(value + delta, config.low, std::max(config.low, config.high)));
-    if (!config.relative && next == value) return;
+    if (config.mode == 0 && next == value) return;
     value = next;
     const int relative = delta < 0 ? 128 + std::max(-63, delta) : std::min(63, delta);
-    const auto data = config.relative ? relative : value;
+    const auto data = config.mode == 1 ? relative : value;
     const auto route = current_.bytes[0x10f];
     if (globals_.din) send(dinPort, 0xb0, config.cc, data);
     if (route == 0 || route == 2 || route == 3) send(mainPort, 0xb0, config.cc, data);
@@ -600,31 +598,8 @@ void Controller::knob(unsigned index, int delta)
 
 void Controller::setKnobMode(Byte mode)
 {
-    if (selected_ == 15 && usbOnline_) nksKnobModes_.fill(mode);
     for (unsigned i = 0; i < knobValues_.size(); ++i)
         current_.bytes[Program::knobOffset(i) + 3] = mode;
-}
-
-void Controller::applyNksKnobModes()
-{
-    if (selected_ != 15) return;
-    for (unsigned i = 0; i < nksKnobModes_.size(); ++i) {
-        auto& mode = current_.bytes[Program::knobOffset(i) + 3];
-        // A confirmed NKS host uses relative steps until it supplies a format.
-        mode = nksKnobModes_[i].value_or(nksHostConfirmed_ ? 1 : mode);
-    }
-}
-
-void Controller::clearNksKnobModes()
-{
-    if (selected_ == 15) {
-        for (unsigned i = 0; i < nksKnobModes_.size(); ++i) {
-            const auto mode = Program::knobOffset(i) + 3;
-            if (nksHostConfirmed_ || nksKnobModes_[i]) current_.bytes[mode] = presets_[15].bytes[mode];
-        }
-    }
-    nksHostConfirmed_ = false;
-    nksKnobModes_.fill(std::nullopt);
 }
 
 void Controller::adjustArpKnob(unsigned index, int delta)

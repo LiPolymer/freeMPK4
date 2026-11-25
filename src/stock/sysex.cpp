@@ -15,7 +15,6 @@ constexpr Byte midiStart = 0xf0;
 constexpr Byte midiEnd = 0xf7;
 constexpr unsigned dinCable = 4;
 constexpr unsigned dawProfile = 1;
-constexpr unsigned nksCable = 3;
 constexpr unsigned profileForCable[] = {0, dawProfile, 0, 2};
 constexpr unsigned programForProfile[] = {1, 0, 15};
 
@@ -166,10 +165,6 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
         }
         if (enable || (cable && profile == profileForCable[cable] + 1))
             hostStates_[profile - 1] = HostState::available;
-        if (cable == nksCable && profile == 3 && !nksHostConfirmed_) {
-            nksHostConfirmed_ = true;
-            applyNksKnobModes();
-        }
         if (enable && hostAutoSelectPending_) {
             hostAutoSelectPending_ = false;
             if (selected_ != programForProfile[profile - 1]) load(programForProfile[profile - 1], true);
@@ -185,7 +180,6 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
         }
     } else if (enable) {
         const Byte released = cable ? profileForCable[cable] + 1 : hostProfile() + 1;
-        if (released == 3) clearNksKnobModes();
         if (released) {
             auto& host = hostStates_[released - 1];
             if (host != HostState::unknown) host = HostState::released;
@@ -195,13 +189,6 @@ void Controller::screenCommand(unsigned cable, Byte command, const Byte* payload
         if (screenOwner_ == released) screenOwner_ = 0;
     }
     if (enable) screenStatus(cable, profile ? screenOwner_ : 0);
-}
-
-bool Controller::acceptsKnobFeedback(unsigned cable) const
-{
-    const auto active = activeHostCable();
-    // An identified background host cannot change the active performance profile.
-    return !active || !cable || cable == active || hostStates_[profileForCable[cable]] == HostState::unknown;
 }
 
 void Controller::notifyProgramChange(bool requestScreen)
@@ -250,9 +237,6 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     const Byte* payload = data + 7;
     const auto profile = profileForCable[cable];
     const Byte activeProfile = hostProfile() + 1;
-    const bool nks = selected_ == 15;
-    const bool plugin = selected_ == 1 || nks;
-    const bool nksKnobWriter = cable == nksCable || (nks && !cable);
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
@@ -280,7 +264,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         }
         break;
     case 0x12:
-        if (size == 2 && payload[0] < knobValues_.size() && acceptsKnobFeedback(cable))
+        if (size == 2 && payload[0] < knobValues_.size())
             knobValues_[payload[0]] = payload[1];
         break;
     case 0x13: {
@@ -342,14 +326,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         break;
     case 0x2c:
         if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
-        if (size == 1 && payload[0] < 2) {
-            if (nksKnobWriter) {
-                nksKnobModes_.fill(payload[0]);
-                applyNksKnobModes();
-            } else if (!nks && (payload[0] == 0 || !plugin) && acceptsKnobFeedback(cable)) {
-                setKnobMode(payload[0]);
-            }
-        }
+        if (size == 1) setKnobMode(payload[0]);
         break;
     case 0x2d:
         if (!size) {
@@ -402,22 +379,8 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     case 0x64:
         if (size == programSize + 1 && payload[0] <= programCount) {
             if (payload[0] == 0) {
-                if (nksKnobWriter) {
-                    for (unsigned i = 0; i < nksKnobModes_.size(); ++i)
-                        nksKnobModes_[i] = payload[1 + Program::knobOffset(i) + 3];
-                    if (!nks) break;
-                }
-                if (cable && activeProfile && cable != activeHostCable()) break;
                 Program updated;
                 std::copy_n(payload + 1, programSize, updated.bytes.begin());
-                if (cable && plugin) updated.bytes[0x10f] = current_.bytes[0x10f];
-                if (cable && selected_ == 1) {
-                    // SIC keeps its independently loaded knob encoding.
-                    for (unsigned i = 0; i < knobValues_.size(); ++i) {
-                        const auto mode = Program::knobOffset(i) + 3;
-                        updated.bytes[mode] = current_.bytes[mode];
-                    }
-                }
                 activateProgram(updated);
             } else {
                 const auto index = payload[0] - 1;
@@ -451,15 +414,6 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
                 const unsigned index = (payload[i] << 7) | payload[i + 1];
                 if (auto* value = parameter(index)) {
                     const Byte setting = payload[i + 2];
-                    if (index >= 103 && (index - 103) % 4 == 0) {
-                        if (nksKnobWriter) {
-                            if (cable && setting > 1) continue;
-                            nksKnobModes_[(index - 103) / 4] = setting;
-                            if (!nks) continue;
-                        } else if (nks || !acceptsKnobFeedback(cable) || (plugin && cable && setting != 0)) {
-                            continue;
-                        }
-                    }
                     if (index == 0 || index == 1) silence();
                     if (index == 2) {
                         changeOctave(std::min<int>(setting, 8) - octave_);
