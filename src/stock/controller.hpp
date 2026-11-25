@@ -5,6 +5,7 @@
 #include "program.hpp"
 
 #include <cstddef>
+#include <optional>
 
 namespace mpk4::stock {
 
@@ -209,6 +210,8 @@ private:
     void knob(unsigned index, int delta);
     bool acceptsKnobFeedback(unsigned cable) const;
     void setKnobMode(Byte mode);
+    void applyNksKnobModes();
+    void clearNksKnobModes();
     void adjustArpKnob(unsigned index, int delta);
     void changeOctave(int delta);
     void updateSustain();
@@ -239,6 +242,8 @@ private:
     std::array<std::array<Byte, 128>, 16> sounding_{};
     std::array<PadState, 8> pads_{};
     std::array<Byte, 8> knobValues_{};
+    std::array<std::optional<Byte>, 8> nksKnobModes_{};
+    bool nksHostConfirmed_ = false;
     struct PadOverride { std::uint32_t off = 0, on = 0; bool active = false; };
     std::array<PadOverride, 16> hostPadColours_{};
     std::array<char, 17> serial_{};

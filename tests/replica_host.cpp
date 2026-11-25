@@ -302,6 +302,7 @@ void hostKnobHandoff()
             }
             hostCommand(c, cable, 0x1c, {screenProfile});
             assert(c.selected() == (cable == 2 ? 1 : 15));
+            if (cable == 3) hostCommand(c, cable, 0x2c, {0});
             clear(c);
             turnAndCheck(0, 1, 1, cableCin);
             turnAndCheck(0, 1, 2, cableCin);
@@ -314,7 +315,7 @@ void hostKnobHandoff()
             turnAndCheck(0, -1, 64, cableCin);
             hostCommand(c, 0, 0x6a, {0, 103, 1});
             turnAndCheck(0, -1, 127, cableCin);
-            hostCommand(c, 1, 0x2c, {0});
+            hostCommand(c, cable == 3 ? cable : 1, 0x2c, {0});
             hostCommand(c, 1, 0x12, {0, 64});
             turnAndCheck(0, -1, 63, cableCin);
             for (Byte knob = 1; knob < 8; ++knob) {
@@ -411,12 +412,12 @@ void concurrentHosts()
     hostCommand(c, 3, 0x10, {0, 0, 'N'});
     hostCommand(c, 3, 0x12, {0, 63});
     hostCommand(c, 1, 0x1c, {2});
-    hostCommand(c, 1, 0x2c, {1});
+    hostCommand(c, 1, 0x2c, {0});
     hostCommand(c, 2, 0x12, {0, 110});
     assert(c.selected() == 15 && c.view().hostText && c.view().hostText[0] == 'N');
     clear(c);
     turn(c, InputKind::knob, 0, -1, 23);
-    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 62}, {0x3b, 0xb0, 24, 62}}));
+    assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 127}, {0x3b, 0xb0, 24, 127}}));
     hostCommand(c, 3, 0x1c, {0});
     assert(c.selected() == 15 && !c.view().hostLines);
     press(c, Button::daw, 24);
@@ -438,56 +439,51 @@ void concurrentHosts()
 
 void pluginKnobModeHandoff()
 {
-    for (const unsigned target : {2u, 3u}) {
-        const unsigned previous = 5 - target;
-        const Byte profile = target == 2 ? 1 : 3;
-        const Byte previousProfile = target == 2 ? 3 : 1;
-        const Byte targetCin = (target << 4) | 0x0b;
-        for (const unsigned writeCable : {0u, 1u, 2u, 3u}) {
-            if (target == 3 && writeCable == target) continue;
-            Controller c;
-            c.begin(defaults(), previous == 2 ? 1 : 15);
-            c.setUsb(true);
-            hostCommand(c, previous, 0x1c, {previousProfile});
-            hostCommand(c, 0, 0x6a, {0, 103, 1});
-            hostCommand(c, writeCable, 0x2c, {1}); // A write in flight from the old profile.
-            hostCommand(c, target, 0x2d, {profile});
-            assert(c.selected() == (target == 2 ? 1u : 15u));
-            hostCommand(c, writeCable, 0x2c, {1}); // Before the new display is claimed.
-            hostCommand(c, target, 0x1c, {profile});
-            hostCommand(c, writeCable, 0x2c, {1}); // After the new display is claimed.
-            if (target == 2) hostCommand(c, target, 0x6a, {0, 103, 1});
-            hostCommand(c, previous, 0x6a, {0, 103, 1, 0, 107, 1});
-            auto update = factoryProgram(0);
-            update.bytes[0x10f] = static_cast<Byte>(target);
-            std::vector<Byte> snapshot{0};
-            snapshot.insert(snapshot.end(), update.bytes.begin(), update.bytes.end());
-            hostCommand(c, previous, 0x64, snapshot);
-            hostCommand(c, 1, 0x64, snapshot);
-            snapshot[1 + 0x10f] = 1;
-            hostCommand(c, target, 0x64, snapshot);
-            clear(c);
+    constexpr unsigned target = 2, previous = 3;
+    constexpr Byte profile = 1, previousProfile = 3, targetCin = 0x2b;
+    for (const unsigned writeCable : {0u, 1u, 2u, 3u}) {
+        Controller c;
+        c.begin(defaults(), 15);
+        c.setUsb(true);
+        hostCommand(c, previous, 0x1c, {previousProfile});
+        hostCommand(c, 0, 0x6a, {0, 103, 1});
+        hostCommand(c, writeCable, 0x2c, {1}); // A write in flight from the old profile.
+        hostCommand(c, target, 0x2d, {profile});
+        assert(c.selected() == 1);
+        hostCommand(c, writeCable, 0x2c, {1}); // Before the new display is claimed.
+        hostCommand(c, target, 0x1c, {profile});
+        hostCommand(c, writeCable, 0x2c, {1}); // After the new display is claimed.
+        hostCommand(c, target, 0x6a, {0, 103, 1});
+        hostCommand(c, previous, 0x6a, {0, 103, 1, 0, 107, 1});
+        auto update = factoryProgram(0);
+        update.bytes[0x10f] = static_cast<Byte>(target);
+        std::vector<Byte> snapshot{0};
+        snapshot.insert(snapshot.end(), update.bytes.begin(), update.bytes.end());
+        hostCommand(c, previous, 0x64, snapshot);
+        hostCommand(c, 1, 0x64, snapshot);
+        snapshot[1 + 0x10f] = 1;
+        hostCommand(c, target, 0x64, snapshot);
+        clear(c);
 
-            hostCommand(c, target, 0x2c);
-            const Byte queryCin = (target << 4) | 0x07;
-            const auto modeReply = readUsb(c);
-            assert(modeReply.size() == 3 && modeReply.back() == (UsbMidiPacket{queryCin, 1, 0, 0xf7}));
-            for (Byte knob = 0; knob < 8; ++knob) {
-                hostCommand(c, target, 0x12, {knob, 63});
-                turn(c, InputKind::knob, knob, -1, 10);
-                const Byte cc = 24 + knob;
-                assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, 62}, {targetCin, 0xb0, cc, 62}}));
-            }
-
-            hostCommand(c, 0, 0x6a, {0, 103, 1});
-            turn(c, InputKind::knob, 0, -1, 11);
-            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 127}, {targetCin, 0xb0, 24, 127}}));
-            hostCommand(c, target, 0x2c, {0});
-            turn(c, InputKind::knob, 0, -1, 12);
-            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 60}, {targetCin, 0xb0, 24, 60}}));
+        hostCommand(c, target, 0x2c);
+        const Byte queryCin = (target << 4) | 0x07;
+        const auto modeReply = readUsb(c);
+        assert(modeReply.size() == 3 && modeReply.back() == (UsbMidiPacket{queryCin, 1, 0, 0xf7}));
+        for (Byte knob = 0; knob < 8; ++knob) {
+            hostCommand(c, target, 0x12, {knob, 63});
+            turn(c, InputKind::knob, knob, -1, 10);
+            const Byte cc = 24 + knob;
+            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, 62}, {targetCin, 0xb0, cc, 62}}));
         }
+
+        hostCommand(c, 0, 0x6a, {0, 103, 1});
+        turn(c, InputKind::knob, 0, -1, 11);
+        assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 127}, {targetCin, 0xb0, 24, 127}}));
+        hostCommand(c, target, 0x2c, {0});
+        turn(c, InputKind::knob, 0, -1, 12);
+        assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 60}, {targetCin, 0xb0, 24, 60}}));
     }
-    std::puts("Both Plugin handoffs preserve eight absolute CCs across bulk, per-knob and live-program writes");
+    std::puts("SIC handoff preserves eight absolute CCs across bulk, per-knob and live-program writes");
 }
 
 void nksKnobNegotiation()
@@ -496,12 +492,6 @@ void nksKnobNegotiation()
         Controller c;
         c.begin(defaults(), 1);
         c.setUsb(true);
-        hostCommand(c, 1, 0x19, {2});
-        hostCommand(c, 2, 0x1c, {1});
-        hostCommand(c, 3, 0x2c, {1}); // NKS is not the active profile yet.
-        hostCommand(c, 3, 0x2d, {3});
-        assert(c.selected() == 15);
-
         const auto checkMode = [&](Byte mode) {
             clear(c);
             hostCommand(c, 3, 0x2c);
@@ -513,33 +503,85 @@ void nksKnobNegotiation()
             const Byte cc = 24 + index;
             assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, value}, {0x3b, 0xb0, cc, value}}));
         };
+        const auto checkRelative = [&] {
+            for (Byte knob = 0; knob < 8; ++knob) {
+                checkKnob(knob, -1, 127);
+                checkKnob(knob, 1, 1);
+            }
+        };
 
         checkMode(0);
         if (claimFirst) hostCommand(c, 3, 0x1c, {3});
+        if (!claimFirst) hostCommand(c, 2, 0x1c, {1});
         hostCommand(c, 3, 0x2c, {1});
-        if (!claimFirst) hostCommand(c, 3, 0x1c, {3});
+        if (!claimFirst) {
+            assert(c.selected() == 1);
+            checkMode(0); // Staging the NKS write cannot affect SIC.
+            hostCommand(c, 3, 0x2d, {3});
+            checkMode(1); // The pending format applies before the display claim.
+            hostCommand(c, 3, 0x1c, {3});
+        }
+        assert(c.selected() == 15);
+        // Even dedicated ports that have not claimed a display cannot reset the format.
         hostCommand(c, 1, 0x2c, {0});
         hostCommand(c, 2, 0x2c, {0});
+        hostCommand(c, 1, 0x6a, {0, 103, 0});
         checkMode(1);
-        for (Byte knob = 0; knob < 8; ++knob) {
-            checkKnob(knob, -1, 127);
-            checkKnob(knob, 1, 1);
-        }
+        checkRelative();
 
         hostCommand(c, 3, 0x2d, {3});
-        checkMode(0); // An explicit reload takes the format from the stored slot.
-        hostCommand(c, 3, 0x6a, {0, 103, 1});
         checkMode(1);
-        checkKnob(0, -1, 127);
-        hostCommand(c, 3, 0x12, {1, 63});
-        checkKnob(1, -1, 62);
+        checkRelative();
+        hostCommand(c, 2, 0x2d, {1});
+        checkMode(0);
+        hostCommand(c, 0, 0x62, {16});
+        checkMode(1);
+        checkRelative();
 
         hostCommand(c, 3, 0x2c, {0});
+        hostCommand(c, 3, 0x1c, {3});
         checkMode(0);
         hostCommand(c, 3, 0x12, {0, 63});
         checkKnob(0, -1, 62);
+        hostCommand(c, 0, 0x2c, {1});
+        checkMode(1);
+        checkRelative();
+
+        hostCommand(c, 3, 0x1c, {0});
+        checkMode(0);
+        hostCommand(c, 3, 0x19, {3});
+        checkMode(1); // A new host session can operate before sending any format.
+        checkRelative();
+        c.setUsb(false);
+        c.setUsb(true);
+        checkMode(0); // An unconnected NKS slot still uses the saved format.
     }
-    std::puts("Active NKS can negotiate both knob formats before and after claiming the display");
+
+    for (const bool beforeLoad : {false, true}) {
+        Controller c;
+        c.begin(defaults(), beforeLoad ? 0 : 15);
+        c.setUsb(true);
+        auto update = factoryProgram(15);
+        update.bytes[0x10f] = 1;
+        for (unsigned knob = 0; knob < 8; ++knob) update.bytes[Program::knobOffset(knob) + 3] = 1;
+        std::vector<Byte> snapshot{0};
+        snapshot.insert(snapshot.end(), update.bytes.begin(), update.bytes.end());
+        hostCommand(c, 3, 0x64, snapshot);
+        hostCommand(c, 3, 0x6a, {1, 3, 0}); // K8 can override its own mode while background or active.
+        if (beforeLoad) {
+            assert(c.selected() == 0);
+            hostCommand(c, 3, 0x2d, {3});
+        }
+        clear(c);
+        for (Byte knob = 0; knob < 8; ++knob) {
+            hostCommand(c, 3, 0x12, {knob, 63});
+            turn(c, InputKind::knob, knob, -1, 10);
+            const Byte cc = 24 + knob;
+            const Byte value = knob == 7 ? 62 : 127;
+            assert((readUsb(c) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, value}, {0x3b, 0xb0, cc, value}}));
+        }
+    }
+    std::puts("NKS session keeps all eight formats across claims and reloads, with isolated CC and route checks");
 }
 
 void dawScreenHandoff()

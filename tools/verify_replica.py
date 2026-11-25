@@ -164,7 +164,7 @@ def check_host_sessions(stock, pristine, image, native):
             (cable, 0x2D, mode), (cable, 0x60, 0, 0, 0, 0),
         ])
         for port in range(4):
-            if slot == 0 or (slot == 15 and port == 3):
+            if slot == 0 or (slot == 15 and port in (0, 3)):
                 count += session(slot, [(port, 0x2C, 1), (cable, 0x2C)])
             else:
                 packets = [(port, vendor_message(0x2C, 1)), (cable, vendor_message(0x2C))]
@@ -173,19 +173,43 @@ def check_host_sessions(stock, pristine, image, native):
                 assert original[0] == actual[0] == (b"",) * 4
                 assert original[1][cable] == vendor_message(0x2C, 1)
                 assert actual[1] == tuple(vendor_message(0x2C, 0) if p == cable else b"" for p in range(4))
-            count += session(slot, [
-                (port, 0x2C, 0), (cable, 0x2C),
-                (port, 0x12, 0, 73), (cable, 0x60, 0, 0, 0, 0),
-            ])
+            if slot == 0 and port == 3:
+                packets = [(port, vendor_message(0x2C, 0)), (cable, vendor_message(0x2C))]
+                assert reference_session(stock, pristine, image, slot, packets, configured=True)[1][cable] == vendor_message(0x2C, 0)
+                assert actual_session(slot, packets)[1][cable] == vendor_message(0x2C, 1)
+                count += session(slot, [(port, 0x12, 0, 73), (cable, 0x60, 0, 0, 0, 0)])
+            else:
+                count += session(slot, [
+                    (port, 0x2C, 0), (cable, 0x2C),
+                    (port, 0x12, 0, 73), (cable, 0x60, 0, 0, 0, 0),
+                ])
     print(f"{count} stateful DAW, Plugin and NKS SysEx exchanges match v1.43 on all four cables")
-    print("Relative mode is negotiated on active Software Control and isolated from other Plugin ports")
+    print("Relative mode is negotiated on Software Control and active NKS also accepts Main")
 
     count = session(1, [
         (3, 0x2D, 3), (3, 0x2C), (3, 0x2C, 1), (3, 0x1C, 3), (3, 0x2C),
-        (3, 0x2D, 3), (3, 0x2C), (3, 0x1C, 3), (3, 0x2C, 1), (3, 0x2C),
         (3, 0x2C, 0), (3, 0x6A, 0, 103, 1), (3, 0x6A, 0, 103), (3, 0x6A, 0, 107),
     ])
-    print(f"{count} NKS mode negotiation exchanges match v1.43 across screen claim and explicit reload")
+
+    nks_preset = bytearray(image[0x3EE00:0x3EE00 + 275])
+    mode_fields = range(0x70, 0x70 + 20 * 8, 20)
+    for offset in mode_fields:
+        nks_preset[offset] = 1
+    count += session(15, [(3, 0x64, 0, *nks_preset), (3, 0x2C)] + [
+        (3, 0x6A, index >> 7, index & 127) for index in range(103, 132, 4)
+    ])
+    print(f"{count} NKS mode exchanges match v1.43 including a full Software Control program write")
+
+    for slot, commands in (
+        (1, [(3, 0x2C, 1), (3, 0x2D, 3)]),
+        (15, [(3, 0x2C, 1), (3, 0x2D, 3)]),
+        (15, [(3, 0x2C, 1), (1, 0x2C, 0)]),
+        (15, [(3, 0x1C, 3)]),
+    ):
+        packets = [(port, vendor_message(*command)) for port, *command in commands + [(3, 0x2C)]]
+        assert reference_session(stock, pristine, image, slot, packets, configured=True)[-1][3] == vendor_message(0x2C, 0)
+        assert actual_session(slot, packets)[-1][3] == vendor_message(0x2C, 1)
+    print("NKS early writes, preset reload, unannounced DAW writes and handshake fallback compared with v1.43")
 
     for slot, cable, profile, mode in ((0, 2, 1, 1), (1, 1, 2, 0), (2, 3, 3, 15)):
         name = b"HOST ENABLE".ljust(16)
