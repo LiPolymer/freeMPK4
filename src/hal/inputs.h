@@ -29,6 +29,7 @@ typedef enum {
     EV_WHEEL,       /* a = WHEEL_PITCH / WHEEL_MOD, v = filtered raw, d = output (bend -8192..8191 / CC 0..127) */
     EV_PEDAL,       /* b = pin level (1 = high) */
     EV_ADC,         /* raw (inputs_raw): a = ADC channel 0..5, b = mux 0..7, v = 12-bit value (changed by >= ADC_EVENT_STEP) */
+    EV_PAD_PRESSURE, /* a = pad, b = pressure, v = sample (10-bit) */
 } ev_type_t;
 
 typedef struct { ev_type_t type; uint8_t a, b; int16_t d; uint16_t v; } input_ev_t;
@@ -36,6 +37,8 @@ typedef struct { ev_type_t type; uint8_t a, b; int16_t d; uint16_t v; } input_ev
 #define ADC_EVENT_STEP 32            /* raw ADC debug events: 32 of 4096 counts, below that is noise */
 
 void inputs_init(void);
+void inputs_set_key_curve(unsigned curve);
+void inputs_get_key_curve(unsigned curve, uint16_t values[5]);
 void inputs_poll(void);              /* every main-loop pass */
 bool inputs_pop(input_ev_t *e);
 uint32_t inputs_dropped(void);

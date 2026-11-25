@@ -1,16 +1,16 @@
-# Akai MPK mini IV C++ BSP
+# MPK mini IV v1.43 复刻工程
 
-面向 AT32F405RCT7 的 C++17 板级支持包。它复用了 OPEN MPK4 v1.0.0 的开源 C 硬件驱动，提供了 C++ 接口和一份可替换的 PlatformIO 上板示例。公共接口不依赖 ArteryTek 或 TinyUSB 头文件。BSP 使用静态缓冲区，无需在运行中分配堆内存。
+以用户提供的 256 KiB v1.43 镜像为参照，使用 OPEN MPK4 C++ BSP 重写应用，目标硬件为 AT32F405RCT7。默认编译复刻应用，原 BSP 自检示例仍可单独构建。应用代码、打包方式、对照结果和剩余差异见 [RECONSTRUCTION.md](RECONSTRUCTION.md)。
 
 ## 编译
 
 安装 PlatformIO Core 后，在本目录编译。
 
 ```sh
-pio run
+pio run -e mpk4
 ```
 
-构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。自定义应用可以替换 `examples/bringup.cpp`。如果改了入口文件的位置，在 `platformio.ini` 的 `build_src_filter` 里更换相应条目。
+构建输出在 `.pio/build/mpk4/`。`firmware.elf` 用于调试和查看符号，`firmware.bin` 是链接到 `0x0800C000` 的裸应用，`mpk4_app_package.bin` 是刷写脚本接受的应用包。默认入口在 `src/stock/main.cpp`。运行 `pio run -e bringup` 可编译原 BSP 的硬件自检示例。解压包的 `release/` 带有已编译版本。
 
 构建使用项目固定的 ArteryTek PlatformIO 平台和 Arm 工具链。若工具链下载失败，可在 `platform_packages` 里指定本地 PlatformIO 工具链包。板卡镜像使用现有的 `ld/app.ld` 和 C 启动入口。启动代码会在 `.data` 和 `.bss` 初始化后执行 C++ 静态构造函数。全局构造只适合初始化数据，硬件访问从 `Board::begin()` 开始。构建关闭异常与 RTTI。
 
@@ -46,7 +46,7 @@ int main()
 | `Controls` | 25 键双触点力度、面板按钮、8 个打击垫、8 个无尽旋钮、编码器、弯音与调制轮、延音踏板，以及原始矩阵和 ADC。脚踏板接口返回物理电平，上层可按极性解释。 |
 | `Leds` | Pad RGB、按钮灯和节拍提示。亮度范围 0–32。 |
 | `Display` | 160 × 80 RGB565。单个 25 KiB DMA 帧缓冲。`draw()` 返回 `false` 时，调用方可下一轮重试。Canvas 仅在回调期间有效。 |
-| `UsbMidi` | 单端口 USB MIDI 1.0 收发、厂商 HID 模式探测。应用定期排空 `UsbMidi::read()`，可响应现有刷写器进入更新模式的 SysEx。 |
+| `UsbMidi` | USB MIDI 1.0 收发，支持主机到设备 5 条线缆、设备到主机 4 条及厂商 HID 模式探测。应用定期排空 `UsbMidi::read()`，可响应现有刷写器进入更新模式的 SysEx。 |
 | `DinMidi` | 31,250 baud DIN MIDI OUT。发送路径在定时器服务中。队列满时 `write()` 返回 `false`，调用方决定重试。 |
 | `MidiClock` | 24 PPQN 内部节拍，可选转发至 DIN 或供 LED 节拍提示使用。 |
 
@@ -62,6 +62,7 @@ int main()
 | `keyOff` | 琴键 | | | |
 | `padOn` | Pad | 力度 1–127 | | 峰值，10 bit |
 | `padOff` | Pad | | | |
+| `padPressure` | Pad | 压力 1–127 | | ADC 样本，10 bit |
 | `buttonDown` / `buttonUp` | `Button` 编号 | | | |
 | `knob` | 旋钮 | | 有符号步进 | 距上一步的毫秒间隔 |
 | `encoder` | | | 有符号卡位步进 | |
@@ -74,30 +75,32 @@ int main()
 
 ## 打包、离线校验与刷写
 
-先准备 OPEN MPK4 工具认可的原厂 v1.41。可以导入已有的镜像，也可以运行 `python tools/fetch_stock.py` 从官方安装包提取。
+使用这次提供的 v1.43 原厂文件，对应用安装包进行离线校验。同一条命令也可把应用安装包换成 `stock`，检查原厂镜像。
 
 ```sh
-python tools/fetch_stock.py --from-file /path/to/MPKminiIV_v1.41_stock.bin
-python tools/mpk4_flash.py flash .pio/build/mpk4/mpk4_app_package.bin
+python tools/mpk4_flash.py flash release/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin"
 ```
 
-上述第二条是离线 dry run。确认输出 `image OK` 后，可以使用下面的命令刷写。
+上述命令是离线 dry run。需要实际试刷时，先退出音乐软件对 MIDI 端口的占用，然后使用同一个原厂文件。
 
 ```sh
 python -m pip install hidapi mido python-rtmidi
-python tools/mpk4_flash.py flash .pio/build/mpk4/mpk4_app_package.bin --write
+python tools/mpk4_flash.py flash release/mpk4_app_package.bin --stock "AD41_ICYH113M17_Y1-43_6043(1).bin" --write
 ```
 
-也可使用 `pio run -t flash`，依赖装在运行 PlatformIO 的 Python 环境中。键盘的原厂 USB 更新模式也可通过断开 USB、按住 **SHIFT + UNDO** 再插线进入。更新会擦除应用区和预设区，需保留出厂固件自定义预设时，先用 OPEN MPK4 的工具导出。 [预设备份脚本](https://github.com/giusmarci/open-mpk4/blob/v1.0.0/tools/mpk4_backup.py)
+键盘的原厂 USB 更新模式也可通过断开 USB、按住 **SHIFT + UNDO** 再插线进入。更新会擦除应用区和预设区，需保留出厂固件自定义预设时，先用 OPEN MPK4 的工具导出。 [预设备份脚本](https://github.com/giusmarci/open-mpk4/blob/v1.0.0/tools/mpk4_backup.py)
 
 ## 来源和范围
 
 - 硬件驱动、TinyUSB 和 ArteryTek/CMSIS 依赖来自 OPEN MPK4 v1.0.0 的开源代码。见 `LICENSE` 和 `NOTICE`。 [OPEN MPK4 v1.0.0](https://github.com/giusmarci/open-mpk4/tree/v1.0.0)
 - 原厂 v1.43 用于交叉核对 GPIO 复用、LCD SPI2 初始化和 USB 描述符。压缩包内没有原厂镜像或更新器。 [硬件记录](https://github.com/giusmarci/open-mpk4/blob/v1.0.0/docs/hardware/hardware-map.md)
-- USB 演奏端口拓扑沿用 OPEN MPK4 的单端口设计。DAW 多端口、专有预设协议、宿主机插件集成及 Flash 存储属于独立的应用层功能。
+- 应用用 TinyUSB 运行 v1.43 的多线缆描述符。复刻的板载行为与应用级 SysEx 位于 `src/stock/`。
 
-## 验证记录
+## 离线复验
 
-使用 PlatformIO Core 6.2 与本地 Arm GNU 13.2 完成编译，示例占用 23,896 B 应用 Flash、34,348 B 静态 RAM，链接脚本另预留 4 KiB 栈。我用原厂 v1.41 完成了应用包的离线刷写校验。
+安装 Python 的 `unicorn` 与 `pyelftools`，并准备主机 C++17 编译器。脚本对照用户提供的镜像、ARM ELF 和从源码编译的主机测试程序。
 
-在外设模型里，固件从 bootloader 的应用入口成功启动，切换了向量表，执行了 C++ 全局构造并进入主循环。双触点测试产生了对应的力度按下和释放事件。对上传的原厂 v1.43，比较的 44 个 GPIO 的引脚模式、上下拉和复用一致，输出引脚的驱动类型也一致。LCD 的 100 个 SPI2 初始化字节和 D/C 电平全部匹配。实体设备上的 USB 枚举、演奏和刷写仍需实测。
+```sh
+python -m pip install unicorn pyelftools
+python tools/verify_replica.py "AD41_ICYH113M17_Y1-43_6043(1).bin" --build release
+```

@@ -1,6 +1,8 @@
 /* OPEN MPK4: input decoding. Algorithms follow stock v1.41 (hardware map sections 3-5), structure the OPENMPK3. */
 #include "inputs.h"
 #include "board.h"
+#include "pad_velocity.h"
+#include "mpk4/key_curves.h"
 #include <stdlib.h>
 
 const char *const BTN_NAMES[N_BUTTONS] = {
@@ -23,13 +25,15 @@ bool inputs_pop(input_ev_t *e) { if (evt == evh) return false; *e = evq[evt]; ev
 uint32_t inputs_dropped(void) { return ev_drop; }
 
 /* ---------------- keys: two contacts, velocity from the time between them (stock 08016120) */
-static const uint16_t VEL_T[4] = { 4800, 1000, 400, 140 };   /* contact-time breakpoints, 20 us ticks ("Norm" curve) */
+/* Contact-time breakpoints from the settings page, in 20 us ticks. */
+static uint16_t VEL_T[4] = {4800, 1000, 400, 140};
+static unsigned black_key_scale = 9;
 static const uint8_t  VEL_V[4] = { 120, 64, 32, 0 };          /* velocity = 128 - V, piecewise linear between */
 #define BLACK_KEYS 0x054Au                                    /* semitones C#, D#, F#, G#, A#: thresholds x 0.9 */
 static uint8_t key_velocity(int key, uint32_t dt)
 {
     uint32_t t[4];
-    for (int i = 0; i < 4; i++) t[i] = (BLACK_KEYS >> (key % 12) & 1) ? VEL_T[i] * 9u / 10u : VEL_T[i];
+    for (int i = 0; i < 4; i++) t[i] = (BLACK_KEYS >> (key % 12) & 1) ? VEL_T[i] * black_key_scale / 10u : VEL_T[i];
     int v;
     if (dt >= t[0]) v = VEL_V[0];
     else if (dt <= t[3]) v = VEL_V[3];
@@ -78,7 +82,7 @@ static void handle_matrix(const mx_event_t *e)
             }
         } else {
             keys[key].closed &= (uint8_t)~c;
-            if (keys[key].down && keys[key].closed == 0) { keys[key].down = false; emit(EV_KEY_OFF, (uint8_t)key, 0, 0, 0); }
+            if (keys[key].down && (c == 1 || keys[key].closed == 0)) { keys[key].down = false; emit(EV_KEY_OFF, (uint8_t)key, 0, 0, 0); }
             if (keys[key].closed == 0) keys[key].first = 0;
         }
     }
@@ -125,28 +129,38 @@ static void poll_enc(void)
 /* ---------------- pads (FSR): stock thresholds on the 10-bit value, peak over 20 ms (stock 080199e8) */
 #define PAD_ON_TH  209
 #define PAD_OFF_TH 62
-#define PAD_PEAK_MS 20
-static struct { uint8_t st; uint16_t peak; uint32_t t; } pads[N_PADS];
+#define PAD_PEAK_TICKS 1001u
+#define PAD_RELEASE_TICKS 1001u
+static struct { uint8_t st, pressure; uint16_t peak; uint32_t t, pressure_t; } pads[N_PADS];
 bool pad_down(int p) { return p >= 0 && p < N_PADS && pads[p].st == 2; }
 static void poll_pads(void)
 {
+    const uint32_t now = g_ticks;
     for (int p = 0; p < N_PADS; p++) {
         uint16_t r = (uint16_t)(pad_raw(p) >> 2);
         switch (pads[p].st) {
         case 0:
-            if (r >= PAD_ON_TH) { pads[p].st = 1; pads[p].peak = r; pads[p].t = g_ms; }
+            if (r >= PAD_ON_TH) { pads[p].st = 1; pads[p].peak = r; pads[p].t = now; pads[p].pressure = 0; pads[p].pressure_t = now + 10000; }
             break;
         case 1:
             if (r > pads[p].peak) pads[p].peak = r;
-            if (g_ms - pads[p].t >= PAD_PEAK_MS || r < PAD_OFF_TH) {
-                /* bring-up velocity: linear over the range above the trigger threshold (stock curve not mapped) */
-                int v = 1 + (pads[p].peak - PAD_ON_TH) * 126 / (1023 - PAD_ON_TH);
-                emit(EV_PAD_ON, (uint8_t)p, (uint8_t)(v > 127 ? 127 : v), 0, pads[p].peak);
+            if (now - pads[p].t >= PAD_PEAK_TICKS || r < PAD_OFF_TH) {
+                emit(EV_PAD_ON, (uint8_t)p, stock_pad_velocity(pads[p].peak), 0, pads[p].peak);
                 pads[p].st = 2;
             }
             break;
         default:
-            if (r < PAD_OFF_TH) { emit(EV_PAD_OFF, (uint8_t)p, 0, 0, 0); pads[p].st = 0; }
+            if (r < PAD_OFF_TH && now - pads[p].t >= PAD_RELEASE_TICKS) {
+                emit(EV_PAD_OFF, (uint8_t)p, 0, 0, 0);
+                pads[p].st = 0;
+            } else if (r > PAD_ON_TH && (int32_t)(now - pads[p].pressure_t) >= 0) {
+                uint8_t pressure = stock_pad_velocity(r);
+                if (pressure != pads[p].pressure) {
+                    pads[p].pressure = pressure;
+                    emit(EV_PAD_PRESSURE, (uint8_t)p, pressure, 0, r);
+                }
+                pads[p].pressure_t = now + 2501;
+            }
             break;
         }
     }
@@ -215,8 +229,31 @@ uint32_t inputs_idle_ms(void)
     return g_ms - t_motion;
 }
 
+void inputs_get_key_curve(unsigned curve, uint16_t values[5])
+{
+    if (curve > 2) curve = 1;
+    const int off = 0x2c + 9 * (int)curve;
+    uint16_t from_flash[4];
+    for (int i = 0; i < 4; ++i) from_flash[i] = cal16(off + 2 * i);
+    unsigned scale = SETTINGS_PAGE[off + 8];
+    bool sane = from_flash[0] <= 20000 && from_flash[0] > from_flash[1] &&
+        from_flash[1] > from_flash[2] && from_flash[2] > from_flash[3] && from_flash[3] >= 20 &&
+        scale >= 5 && scale <= 20;
+    for (int i = 0; i < 4; ++i) values[i] = sane ? from_flash[i] : mpk4_key_curve_defaults[curve][i];
+    values[4] = sane ? (uint16_t)scale : mpk4_key_curve_defaults[curve][4];
+}
+
+void inputs_set_key_curve(unsigned curve)
+{
+    uint16_t values[5];
+    inputs_get_key_curve(curve, values);
+    for (int i = 0; i < 4; ++i) VEL_T[i] = values[i];
+    black_key_scale = values[4];
+}
+
 void inputs_init(void)
 {
+    inputs_set_key_curve(1);
     /* settings page: wheel 0 (pitch) max/min at 0x20, centres at 0x24/0x26, wheel 1 (mod) max/min at 0x28 */
     const int MAXOFF[2] = { 0x20, 0x28 }, CTROFF[2] = { 0x24, 0x26 };
     for (int w = 0; w < 2; w++) {

@@ -93,9 +93,9 @@ def probe(d):
     return 'unknown', r.hex()
 
 
-def flash(path, write):
+def flash(path, write, stock_path=None):
     try:
-        _, stock = L.require_stock()
+        _, stock = L.require_stock(stock_path)
     except L.StockError as e:
         sys.exit(f'REFUSED: {e}')
     img = load_image(path, stock)
@@ -182,10 +182,11 @@ if __name__ == '__main__':
     sp.add_parser('probe')
     e = sp.add_parser('enter-update'); e.add_argument('--send', action='store_true')
     f = sp.add_parser('flash'); f.add_argument('image', help='full image, app package, or "stock"'); f.add_argument('--write', action='store_true')
+    f.add_argument('--stock', help='path to a verified Akai reference image')
     a = ap.parse_args()
     if a.cmd == 'probe':
         mode, ver = probe(Dev()); print(mode, ver or '')
     elif a.cmd == 'enter-update':
         enter_update(a.send)
     else:
-        flash(a.image, a.write)
+        flash(a.image, a.write, a.stock)

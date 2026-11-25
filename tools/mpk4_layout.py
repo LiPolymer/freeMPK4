@@ -36,9 +36,10 @@ VID, PID = 0x09E8, 0x005D
 PRODUCT_NAMES = ('MPK mini IV', 'OPEN MPK4')
 SRAM = (0x20000000, 0x20018000)  # AT32F405: 96 KiB SRAM [M]; the stock app uses up to 0x200115F0
 
-# sha256 of image[0:STAGE[1]] (bootloader + staged copy) of genuine Akai images. Both are the same
-# protocol (identical constants, marker 0x06); v1.41 is the one our images carry.
+# SHA-256 of image[0:STAGE[1]] (bootloader and staged copy). Stock v1.41 and v1.43
+# use the same flash/reset layout, checked at their respective instruction offsets.
 KNOWN_STOCK_BOOT = {
+    'c8bb122f6d91697a24aac027281515d2b2305fb57c442a7a2f987311e0b77966': 'v1.43',
     '709d90ac544a9f5c4f1aced836b363d7d292be2582f54c37e75dc5aa6f8e64d0': 'v1.41',
     '92a9955a46aa72c9570edb3b607d6f23ed1e2857b2c2b129e0b389b216a360c7': 'v1.27',
 }
@@ -47,7 +48,10 @@ KNOWN_STOCK_BOOT = {
 # app-valid packet and settings pages are copied from it). It is Akai's own file: never distributed by this project;
 # tools/fetch_stock.py takes it from Akai's public installer (or a file the user has) and checks it against this pin.
 STOCK_NAME = 'MPKminiIV_v1.41_stock.bin'
-KNOWN_STOCK_IMAGE = {'d196bc38d1f55b53c6ecc49c2401db0f94fc682b3317aa4f0af501c9c9db4c19': 'v1.41'}
+KNOWN_STOCK_IMAGE = {
+    'd196bc38d1f55b53c6ecc49c2401db0f94fc682b3317aa4f0af501c9c9db4c19': 'v1.41',
+    '4425879b3ec23f5febd6e2134844dc4c6aaa220600602d5c3803b79ac7cdab97': 'v1.43',
+}
 
 SYSEX_ENTER_UPDATE = bytes([0xF0, 0x47, 0x00, 0x5D, 0x74, 0x00, 0x00, 0xF7])
 
@@ -71,6 +75,17 @@ EVIDENCE = {
     'marker_staged': (0x080047F6, BASE + STAGE_MARKER),
 }
 
+# v1.43 moved most literals by 0x20–0x24; the sector and bounds are unchanged.
+EVIDENCE_V143 = {
+    'erase_start': 0x080044EE, 'erase_end': 0x080044F2,
+    'write_min': 0x0800456A, 'write_max': 0x0800458A,
+    'direct_write_end': 0x08004620, 'stage_page': 0x08004664, 'tail_packet': 0x080046A0,
+    'preserve_tail': 0x080046F0, 'layout_byte': 0x080046D2,
+    'version_major': 0x0800488A, 'version_minor': 0x08004892,
+    'app_valid_hi': 0x08004D14, 'app_valid_lo': 0x08004D1E, 'app_reset_vector': 0x08004D9E,
+    'marker_live': 0x080047D2, 'marker_staged': 0x080047D6,
+}
+
 
 def sum16(b):
     return sum(b) & 0xFFFF
@@ -92,7 +107,8 @@ def _ldr_literal(img, addr):
 
 def derive_from_bootloader(img):
     """{name: (read, expected)} for every EVIDENCE entry, read from the image's bootloader code."""
-    return {k: (_ldr_literal(img, a), v) for k, (a, v) in EVIDENCE.items()}
+    adjusted = EVIDENCE_V143 if KNOWN_STOCK_BOOT.get(boot_hash(img)) == 'v1.43' else {}
+    return {k: (_ldr_literal(img, adjusted.get(k, a)), v) for k, (a, v) in EVIDENCE.items()}
 
 
 def boot_hash(img):

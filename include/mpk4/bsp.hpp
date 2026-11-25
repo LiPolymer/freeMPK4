@@ -17,7 +17,7 @@ enum class Wheel : std::uint8_t { pitch, modulation };
 
 enum class InputKind : std::uint8_t {
     matrix, keyOn, keyOff, buttonDown, buttonUp, knob, encoder,
-    padOn, padOff, wheel, pedal, adc
+    padOn, padOff, wheel, pedal, adc, padPressure
 };
 
 // See the event table in README.md for the meaning of each field.
@@ -74,6 +74,8 @@ public:
     static WheelCalibration wheelCalibration(Wheel wheel);
     static std::int32_t encoderPosition();
     static bool pedalPinHigh();
+    static std::array<std::uint16_t, 5> keyCurve(unsigned curve);
+    static void setKeyCurve(unsigned curve);
 };
 
 class Leds {
@@ -131,11 +133,13 @@ private:
     static void present();
 };
 
-// USB-MIDI 1.0 event packet: cable/CIN, then three MIDI bytes. Cable 0 only.
+// USB-MIDI 1.0 event packet: cable/CIN, then up to three MIDI bytes.
 using UsbMidiPacket = std::array<std::uint8_t, 4>;
 
 class UsbMidi {
 public:
+    static constexpr unsigned hostToDeviceCables = 5;
+    static constexpr unsigned deviceToHostCables = 4;
     static bool ready();
     static bool read(UsbMidiPacket& packet);
     static bool write(const UsbMidiPacket& packet);

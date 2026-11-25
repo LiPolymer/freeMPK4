@@ -1,9 +1,9 @@
 /* OPEN MPK4: USB descriptors. Same IDs and interface layout as the stock app (hardware map section 11) so the tools
- * find the unit: IF0 vendor HID (the flasher's C4 mode probe), IF1/IF2 class-compliant USB-MIDI, one cable. */
+ * find the unit: IF0 vendor HID (the flasher's C4 mode probe), IF1/IF2 stock USB MIDI 1.0 cable topology. */
 #include "tusb.h"
 #include "board.h"
 
-enum { STR_LANG, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL, STR_PORT };
+enum { STR_LANG, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL };
 static const tusb_desc_device_t dev = {
     .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
@@ -18,37 +18,59 @@ static const uint8_t hid_report[] = {
     0x15, 0x80, 0x25, 0x7F, 0x35, 0x00, 0x45, 0xFF, 0x75, 0x08, 0x95, 0x20, 0x91, 0x02, 0xC0, 0xC0 };
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance) { (void)instance; return hid_report; }
 
-enum { ITF_HID = 0, ITF_MIDI, ITF_MIDI_STREAMING, ITF_TOTAL };
-#define MIDI_LEN (TUD_MIDI_DESC_HEAD_LEN + TUD_MIDI_DESC_JACK_LEN + TUD_MIDI_DESC_EP_LEN(1) * 2)
-#define CFG_LEN  (TUD_CONFIG_DESC_LEN + TUD_HID_INOUT_DESC_LEN + MIDI_LEN)
+// v1.43 application USB descriptor from scatter-loaded RAM at 0x20000738.
+// Embedded jacks are listed in USB-MIDI cable order. The DIN jack is host-to-device only.
 static const uint8_t cfg[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_TOTAL, 0, CFG_LEN, 0x00, 100),
-    TUD_HID_INOUT_DESCRIPTOR(ITF_HID, 0, HID_ITF_PROTOCOL_NONE, sizeof hid_report, 0x01, 0x81, 32, 1),
-    /* the jacks carry a name, like stock, so hosts call the port "<product> MIDI Port" */
-    TUD_MIDI_DESC_HEAD(ITF_MIDI, 0, 1),
-    TUD_MIDI_DESC_JACK_DESC(1, STR_PORT),
-    TUD_MIDI_DESC_EP(USB_MIDI_EP_OUT, 64, 1), TUD_MIDI_JACKID_IN_EMB(1),
-    TUD_MIDI_DESC_EP(USB_MIDI_EP_IN, 64, 1), TUD_MIDI_JACKID_OUT_EMB(1),
+    0x09, 0x02, 0xb0, 0x00, 0x03, 0x01, 0x00, 0x80, 0x32,
+    0x09, 0x04, 0x00, 0x00, 0x02, 0x03, 0x00, 0x00, 0x00,
+    0x09, 0x21, 0x10, 0x01, 0x00, 0x01, 0x22, 0x34, 0x00,
+    0x07, 0x05, 0x81, 0x03, 0x20, 0x00, 0x01,
+    0x07, 0x05, 0x01, 0x03, 0x20, 0x00, 0x01,
+    0x09, 0x04, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00,
+    0x09, 0x24, 0x01, 0x00, 0x01, 0x09, 0x00, 0x01, 0x02,
+    0x09, 0x04, 0x02, 0x00, 0x02, 0x01, 0x03, 0x00, 0x00,
+    0x07, 0x24, 0x01, 0x00, 0x01, 0x6c, 0x00,
+    0x06, 0x24, 0x02, 0x01, 0x01, 0x06,
+    0x06, 0x24, 0x02, 0x01, 0x02, 0x07,
+    0x06, 0x24, 0x02, 0x01, 0x03, 0x08,
+    0x06, 0x24, 0x02, 0x01, 0x04, 0x09,
+    0x06, 0x24, 0x02, 0x01, 0x05, 0x0a,
+    0x09, 0x24, 0x03, 0x01, 0x06, 0x01, 0x01, 0x01, 0x06,
+    0x09, 0x24, 0x03, 0x01, 0x07, 0x01, 0x02, 0x01, 0x07,
+    0x09, 0x24, 0x03, 0x01, 0x08, 0x01, 0x03, 0x01, 0x08,
+    0x09, 0x24, 0x03, 0x01, 0x09, 0x01, 0x04, 0x01, 0x09,
+    0x09, 0x05, 0x02, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00,
+    0x09, 0x25, 0x01, 0x05, 0x01, 0x02, 0x03, 0x04, 0x05,
+    0x09, 0x05, 0x82, 0x02, 0x40, 0x00, 0x00, 0x00, 0x00,
+    0x08, 0x25, 0x01, 0x04, 0x06, 0x07, 0x08, 0x09,
 };
-TU_VERIFY_STATIC(sizeof cfg == CFG_LEN, "configuration length");
-uint8_t const *tud_descriptor_configuration_cb(uint8_t i) { (void)i; return cfg; }
+TU_VERIFY_STATIC(sizeof cfg == 176, "configuration length");
+uint8_t const *tud_descriptor_configuration_cb(uint8_t i) { return i == 0 ? cfg : NULL; }
 
 uint16_t const *tud_descriptor_string_cb(uint8_t idx, uint16_t langid)
 {
     (void)langid;
-    static uint16_t buf[33];
-    char sn[17];
-    const char *s;
-    switch (idx) {
-    case STR_LANG: buf[1] = 0x0409; buf[0] = (uint16_t)((TUSB_DESC_STRING << 8) | 4); return buf;
-    case STR_MANUFACTURER: s = "OPEN MPK4"; break;
-    case STR_PRODUCT: s = "OPEN MPK4 BSP"; break;
-    case STR_SERIAL: unit_serial(sn); s = sn; break;       /* the unit's own serial, as stock */
-    case STR_PORT: s = "MIDI Port"; break;
-    default: return NULL;
+    static uint16_t buf[34];
+    static const char *const names[] = {
+        NULL, "Akai Professional", "MPK mini IV", NULL, "Device Interface",
+        "Device Configuration", "MPK mini IV MIDI Port", "MPK mini IV DAW Port",
+        "MPK mini IV Plugin Port", "MPK mini IV Software Control Port", "MPK mini IV Din Port",
+    };
+    if (idx == 0) {
+        buf[0] = (TUSB_DESC_STRING << 8) | 4;
+        buf[1] = 0x0409;
+        return buf;
     }
+    if (idx == STR_SERIAL) {
+        const volatile uint8_t *serial = SETTINGS_PAGE;
+        for (uint8_t i = 0; i < 16; ++i) buf[i + 1] = serial[i];
+        buf[0] = (TUSB_DESC_STRING << 8) | 34;
+        return buf;
+    }
+    if (idx >= sizeof names / sizeof names[0]) return NULL;
+    const char *s = names[idx];
     uint8_t n = 0;
-    for (; s[n] && n < 32; n++) buf[1 + n] = (uint8_t)s[n];
+    for (; n < sizeof buf / sizeof buf[0] - 1 && s[n]; n++) buf[1 + n] = (uint8_t)s[n];
     buf[0] = (uint16_t)((TUSB_DESC_STRING << 8) | (2 * n + 2));
     return buf;
 }

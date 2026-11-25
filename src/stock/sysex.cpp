@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "controller.hpp"
+#include "palette.hpp"
+
+#include <algorithm>
+
+#ifndef FW_VERSION_BCD
+#define FW_VERSION_BCD 0x0143
+#endif
+
+namespace mpk4::stock {
+namespace {
+
+constexpr Byte midiStart = 0xf0;
+constexpr Byte midiEnd = 0xf7;
+constexpr unsigned dinCable = 4;
+constexpr unsigned profileForCable[] = {0, 1, 0, 2};
+
+bool isEnd(unsigned cin) { return cin >= 5 && cin <= 7; }
+
+std::uint32_t rgb(const Byte* p)
+{
+    const auto component = [](const Byte* q) { return ((q[0] & 1u) << 7) | q[1]; };
+    return component(p) << 16 | component(p + 2) << 8 | component(p + 4);
+}
+
+} // namespace
+
+void Controller::receive(const UsbMidiPacket& packet)
+{
+    const unsigned cable = packet[0] >> 4;
+    const unsigned cin = packet[0] & 15;
+    const auto length = midiLength(cin);
+    if (!length || cable >= UsbMidi::hostToDeviceCables) return;
+    if (cable == dinCable || (cable == 0 && dinSrc_ != 0)) {
+        auto out = packet;
+        out[0] = static_cast<Byte>((dinCable << 4) | cin);
+        din_.push(out);
+    }
+    if (cable == dinCable) return;
+
+    if (cin == 0x0f) {
+        if (!extClock_ || cable != 0) return;
+        switch (packet[1]) {
+        case 0xf8: if (externalRunning_) clockPulse(); break;
+        case 0xfa: resetRates(); externalRunning_ = true; break;
+        case 0xfb: externalRunning_ = true; break;
+        case 0xfc:
+            externalRunning_ = false;
+            releaseArp();
+            for (auto& pad : pads_) if (repeat_ && pad.mode == 0) padGate(pad, false);
+            break;
+        default: break;
+        }
+        return;
+    }
+
+    auto& message = incoming_[cable];
+    if (cin == 4 || isEnd(cin)) {
+        for (unsigned i = 1; i <= length; ++i) {
+            const auto value = packet[i];
+            if (value == midiStart) {
+                message.size = 1;
+                message.data[0] = value;
+            } else if (value == midiEnd && message.size) {
+                if (isEnd(cin) && i == length) sysexCommand(cable, message.data.data(), message.size);
+                message.size = 0;
+            } else if (message.size && value < 128 && message.size < message.data.size()) {
+                message.data[message.size++] = value;
+            } else {
+                message.size = 0;
+            }
+        }
+        return;
+    }
+    message.size = 0;
+
+    if ((cin == 8 || cin == 9) && cable == current_.bytes[0x10e] + 1u) {
+        const unsigned note = packet[2];
+        if (note < 36 || note > 51) return;
+        auto& pad = hostPadColours_[note - 36];
+        const auto colour = cin == 9 ? palette[packet[3] & 127] : 0;
+        pad = {colour, colour, true};
+    }
+}
+
+void Controller::sysexBytes(unsigned cable, const Byte* data, unsigned n)
+{
+    if (!usbOnline_ || usb_.free() < (n + 2) / 3) return;
+    for (unsigned offset = 0; offset < n; offset += 3) {
+        const unsigned left = n - offset;
+        const unsigned cin = left > 3 ? 4 : left + 4;
+        UsbMidiPacket packet{static_cast<Byte>((cable << 4) | cin), 0, 0, 0};
+        std::copy_n(data + offset, std::min(left, 3u), packet.begin() + 1);
+        usb_.push(packet);
+    }
+}
+
+void Controller::reply(unsigned cable, Byte command, const Byte* data, unsigned n)
+{
+    std::array<Byte, programSize + 9> message{
+        midiStart, 0x47, deviceId_, 0x5d, command, static_cast<Byte>(n >> 7), static_cast<Byte>(n & 127)
+    };
+    std::copy_n(data, n, message.begin() + 7);
+    message[n + 7] = midiEnd;
+    sysexBytes(cable, message.data(), n + 8);
+}
+
+Byte* Controller::parameter(unsigned index)
+{
+    auto& p = current_.bytes;
+    if (index < 2) return &p[0x10 + index];
+    if (index == 2) return &octave_;
+    if (index == 3) return &flags_[1];
+    if (index < 13) return &p[0x10 + index];
+    if (index < 20) return &flags_[index - 11];
+    if (index < 100) return &p[Program::padOffset(0) + index - 20];
+    if (index < 132) return &p[Program::knobOffset((index - 100) / 4) + (index - 100) % 4];
+    return nullptr;
+}
+
+void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
+{
+    if (n == 5 && data[1] == 0x7e && data[3] == 6 && data[4] == 1) {
+        constexpr unsigned ver = FW_VERSION_BCD;
+        std::array<Byte, 35> identity{
+            midiStart, 0x7e, data[2], 6, 2, 0x47, 0x5d, 0, 0x19,
+            (ver >> 12) & 15, (ver >> 8) & 15, (ver >> 4) & 15, ver & 15, deviceId_
+        };
+        for (unsigned i = 0; i < 16; ++i) identity[18 + i] = static_cast<Byte>(serial_[i]) & 127;
+        identity.back() = midiEnd;
+        sysexBytes(cable, identity.data(), identity.size());
+        return;
+    }
+    if (n < 7 || data[1] != 0x47 || data[3] != 0x5d) return;
+    const unsigned size = (data[5] << 7) | data[6];
+    if (n != size + 7) return;
+
+    deviceId_ = data[2];
+    const Byte command = data[4];
+    const Byte* payload = data + 7;
+    switch (command) {
+    case 0x10:
+        if (cable >= 1 && cable <= 3 && size >= 2 && payload[0] < 4 && payload[1] < 5) {
+            auto& line = hostLabels_[profileForCable[cable]][payload[1]];
+            std::copy_n(payload + 2, std::min(size - 2, 32u), line.begin());
+            line[std::min(size - 2, 32u)] = 0;
+            hostLabelRow_[profileForCable[cable]] = payload[1];
+            labelExpires_ = now_ + 3500;
+        }
+        break;
+    case 0x11:
+        if (cable >= 1 && cable <= 3 && size == 2 && payload[0] < 5)
+            hostLabelRow_[profileForCable[cable]] = payload[0];
+        break;
+    case 0x12:
+        if (size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
+        break;
+    case 0x13: {
+        if (size) break;
+        const auto& curve = curves_[keyCurve_];
+        Byte response[10] = {keyCurve_};
+        for (unsigned i = 0; i < 4; ++i) {
+            response[1 + 2 * i] = (curve[i] >> 7) & 127;
+            response[2 + 2 * i] = curve[i] & 127;
+        }
+        response[9] = static_cast<Byte>(curve[4]);
+        reply(cable, command, response, sizeof response);
+        break;
+    }
+    case 0x19:
+        if (size == 17 && payload[0] >= 1 && payload[0] <= 3) {
+            constexpr unsigned profileForMode[] = {0, 0, 1, 2};
+            const auto profile = profileForMode[payload[0]];
+            std::copy_n(payload + 1, 16, hostNames_[profile].begin());
+            hostConnected_[profile] = true;
+        } else if (!size) {
+            const auto profile = hostProfile();
+            std::array<Byte, 17> response{};
+            if (profile >= 0) {
+                response[0] = profile + 1;
+                std::copy_n(hostNames_[profile].begin(), 16, response.begin() + 1);
+            }
+            reply(cable, command, response.data(), profile >= 0 ? response.size() : 1);
+        }
+        break;
+    case 0x3a:
+        if (cable == 2 && size == 0) reply(cable, command, &bank_, 1);
+        if (cable == 2 && size == 1 && payload[0] < 2) bank_ = payload[0];
+        break;
+    case 0x3b:
+        if (size == 0) reply(cable, command, &octave_, 1);
+        if (size == 1 && payload[0] <= 8) changeOctave(payload[0] - octave_);
+        break;
+    case 0x5a: {
+        if (size) break;
+        constexpr Byte response[] = {
+            0, 0, 3, 14, 0, 0, 13, 1, 0, 0, 0, 1, 0, 0, 0, 0,
+            0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0
+        };
+        reply(cable, command, response, sizeof response);
+        break;
+    }
+    case 0x60:
+        if (size >= 4) {
+            std::array<Byte, 11> response{};
+            std::copy(knobValues_.begin(), knobValues_.end(), response.begin());
+            response[8] = bank_;
+            response[9] = padMode_;
+            const auto profile = hostProfile();
+            response[10] = profile >= 0 && hostConnected_[profile] ? static_cast<Byte>(profile + 1) : 0;
+            reply(cable, command, response.data(), response.size());
+        }
+        break;
+    case 0x61:
+        if (size == 4) {
+            send(cable, 0xb0 | (payload[0] & 15), payload[1], 0);
+            send(cable, 0xc0 | (payload[2] & 15), payload[3]);
+        }
+        break;
+    case 0x62:
+        if (size == 1 && payload[0] > 0 && payload[0] <= programCount) load(payload[0] - 1);
+        break;
+    case 0x64:
+        if (size == programSize + 1 && payload[0] <= programCount) {
+            if (payload[0] == 0) {
+                Program updated;
+                std::copy_n(payload + 1, programSize, updated.bytes.begin());
+                activateProgram(updated);
+            } else {
+                const auto index = payload[0] - 1;
+                std::copy_n(payload + 1, programSize, presets_[index].bytes.begin());
+                dirtyPresets_ |= static_cast<std::uint16_t>(1u << index);
+            }
+        }
+        break;
+    case 0x66:
+        if (size == 1 && payload[0] <= programCount) {
+            const auto& program = payload[0] ? presets_[payload[0] - 1] : current_;
+            std::array<Byte, programSize + 1> response;
+            response[0] = payload[0];
+            std::copy(program.bytes.begin(), program.bytes.end(), response.begin() + 1);
+            reply(cable, 0x67, response.data(), response.size());
+        }
+        break;
+    case 0x68: {
+        const Byte value = 1;
+        if (!size) reply(cable, 0x69, &value, 1);
+        break;
+    }
+    case 0x6a:
+        if (size == 2) {
+            if (const Byte* value = parameter((payload[0] << 7) | payload[1])) {
+                const Byte response[] = {payload[0], payload[1], *value};
+                reply(cable, command, response, sizeof response);
+            }
+        } else if (size % 3 == 0) {
+            for (unsigned i = 0; i < size; i += 3) {
+                const unsigned index = (payload[i] << 7) | payload[i + 1];
+                if (auto* value = parameter(index)) {
+                    if (index == 0 || index == 1) silence();
+                    if (index == 2) {
+                        changeOctave(std::min<int>(payload[i + 2], 8) - octave_);
+                    } else *value = payload[i + 2];
+                    if (index == 6) padMode_ = std::min<Byte>(*value, 2);
+                    if (index == 12) keyCurve_ = std::min<Byte>(*value, 2);
+                }
+            }
+        }
+        break;
+    case 0x6b:
+        if (!size) reply(cable, command, pattern_.data(), pattern_.size());
+        else if (size == pattern_.size()) std::copy_n(payload, size, pattern_.begin());
+        break;
+    case 0x6c:
+        if (!size) {
+            const Byte response[] = {static_cast<Byte>(tempo_ >> 7), static_cast<Byte>(tempo_ & 127)};
+            reply(cable, command, response, sizeof response);
+        } else if (size == 2) setTempo((payload[0] << 7) | payload[1]);
+        break;
+    case 0x6d:
+        if (!size) reply(cable, command, current_.bytes.data(), 16);
+        else if (size <= 16) {
+            std::fill_n(current_.bytes.begin(), 16, 0);
+            std::copy_n(payload, size, current_.bytes.begin());
+        }
+        break;
+    case 0x6e:
+        if (size == 1 && payload[0] < 8) {
+            std::array<Byte, 17> response{payload[0]};
+            std::copy_n(current_.bytes.begin() + Program::knobOffset(payload[0]) + 4, 16, response.begin() + 1);
+            reply(cable, command, response.data(), response.size());
+        }
+        break;
+    case 0x70:
+        if (cable == (selected_ < 2 ? selected_ + 1 : selected_ == 15 ? 3u : 0u) && size % 13 == 0) {
+            for (unsigned off = 0; off < size; off += 13) {
+                const auto* group = payload + off;
+                if (group[0] < hostPadColours_.size())
+                    hostPadColours_[group[0]] = {rgb(group + 1), rgb(group + 7), true};
+            }
+        }
+        break;
+    case 0x71:
+    case 0x72:
+        if (!size) screenRequest_ = static_cast<int>(cable << 8 | command);
+        break;
+    case 0x74:
+        if (!size) bootloaderRequested_ = true;
+        break;
+    default: break;
+    }
+}
+
+} // namespace mpk4::stock

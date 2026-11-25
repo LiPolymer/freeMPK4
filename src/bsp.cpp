@@ -35,12 +35,12 @@ constexpr std::array kinds{
     InputKind::matrix, InputKind::keyOn, InputKind::keyOff,
     InputKind::buttonDown, InputKind::buttonUp, InputKind::knob,
     InputKind::encoder, InputKind::padOn, InputKind::padOff,
-    InputKind::wheel, InputKind::pedal, InputKind::adc
+    InputKind::wheel, InputKind::pedal, InputKind::adc, InputKind::padPressure
 };
 static_assert(EV_MATRIX == 0 && EV_KEY_ON == 1 && EV_KEY_OFF == 2 &&
               EV_BTN_DOWN == 3 && EV_BTN_UP == 4 && EV_KNOB == 5 && EV_ENC == 6 &&
               EV_PAD_ON == 7 && EV_PAD_OFF == 8 && EV_WHEEL == 9 && EV_PEDAL == 10 &&
-              EV_ADC == 11 && kinds.size() == EV_ADC + 1);
+              EV_ADC == 11 && EV_PAD_PRESSURE == 12 && kinds.size() == EV_PAD_PRESSURE + 1);
 
 void inspectUpdateRequest(const UsbMidiPacket& packet)
 {
@@ -156,6 +156,13 @@ WheelCalibration Controls::wheelCalibration(Wheel wheel)
 
 std::int32_t Controls::encoderPosition() { return enc_count(); }
 bool Controls::pedalPinHigh() { return pedal_level(); }
+std::array<std::uint16_t, 5> Controls::keyCurve(unsigned curve)
+{
+    std::array<std::uint16_t, 5> values{};
+    inputs_get_key_curve(curve, values.data());
+    return values;
+}
+void Controls::setKeyCurve(unsigned curve) { inputs_set_key_curve(curve); }
 
 bool Leds::pad(unsigned index, std::uint8_t r, std::uint8_t g, std::uint8_t b)
 {
@@ -199,7 +206,8 @@ bool UsbMidi::read(UsbMidiPacket& packet)
 
 bool UsbMidi::write(const UsbMidiPacket& packet)
 {
-    return ready() && packet[0] >= 0x02 && packet[0] <= 0x0f &&
+    const auto cin = packet[0] & 0x0f;
+    return ready() && (packet[0] >> 4) < UsbMidi::deviceToHostCables && cin >= 2 &&
            tud_midi_packet_write(packet.data());
 }
 
