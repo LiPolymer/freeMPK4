@@ -971,6 +971,120 @@ void buttonTrace(Byte mode)
     std::printf("%u\n", c.buttonLight(Button::play));
 }
 
+void transportLights()
+{
+    constexpr Button buttons[] = {Button::undo, Button::loop, Button::play, Button::record, Button::overdub};
+    constexpr Byte notes[] = {73, 74, 76, 77, 78};
+    constexpr unsigned slots[] = {0, 1, 15, 2};
+    const auto presets = defaults();
+    for (unsigned profile = 0; profile < 4; ++profile) {
+        Controller c;
+        c.begin(presets, slots[profile]);
+        c.setUsb(true);
+        const Byte activeCable = (profile + 1) % 4;
+        const auto sample = [&] {
+            updateLights(c);
+            for (const auto key : buttons) std::printf("%u ", unsigned(buttonPwm[static_cast<unsigned>(key)][0]));
+            std::puts("");
+        };
+        const auto feedback = [&](Byte cable, unsigned index, Byte channel, Byte velocity, Byte status = 0x90) {
+            c.receive({static_cast<Byte>(cable << 4 | status >> 4), static_cast<Byte>(status | channel),
+                       notes[index], velocity});
+        };
+
+        sample();
+        for (const bool shift : {false, true}) {
+            button(c, Button::shift, shift, 10);
+            for (const auto key : buttons) {
+                button(c, key, true, 10);
+                sample();
+                button(c, key, false, 20);
+                sample();
+            }
+        }
+        button(c, Button::shift, false, 20);
+        for (Byte cable = 0; cable < 4; ++cable) {
+            for (unsigned i = 0; i < 5; ++i) feedback(cable, i, 6, 17);
+            sample();
+            for (unsigned i = 0; i < 5; ++i) feedback(cable, i, 0, i % 2 ? 17 : 0, i % 2 ? 0x80 : 0x90);
+            sample();
+        }
+
+        c.advance(100);
+        feedback(activeCable, 0, 6, 127);
+        feedback(activeCable, 1, 11, 127);
+        feedback(activeCable, 2, 9, 127);
+        feedback(activeCable, 3, 0, 0);
+        feedback(activeCable, 4, 4, 127);
+        const auto next = slots[(profile + 1) % 4];
+        const auto after = slots[(profile + 2) % 4];
+        std::vector<Byte> snapshot{0};
+        snapshot.insert(snapshot.end(), presets[after].bytes.begin(), presets[after].bytes.end());
+        for (unsigned elapsed = 0; elapsed <= 750; ++elapsed) {
+            c.advance(100 + elapsed);
+            if (elapsed == 20) hostCommand(c, 0, 0x62, {static_cast<Byte>(next + 1)});
+            if (elapsed == 70) feedback(activeCable, 0, 0, 0);
+            if (elapsed == 140) hostCommand(c, 0, 0x64, snapshot);
+            if (elapsed == 220) hostCommand(c, 0, 0x62, {static_cast<Byte>(after + 1)});
+            if (elapsed == 500) feedback((profile + 3) % 4, 0, 0, 0);
+            if (elapsed % 5 == 0) sample();
+        }
+    }
+}
+
+void transportControls()
+{
+    constexpr Button keys[] = {Button::undo, Button::loop, Button::play, Button::record, Button::overdub};
+    auto presets = defaults();
+    for (unsigned slot = 0; slot < presets.size(); ++slot) {
+        for (Byte din : {0, 1}) for (Byte releaseCc : {0, 1}) {
+            presets[slot].bytes[0x1b] = releaseCc;
+            Controller c;
+            c.begin(presets, slot);
+            c.setUsb(true);
+            c.restoreGlobals({0, din});
+            unsigned now = 0;
+            const auto edge = [&](Button key, bool down) { button(c, key, down, now += 700); };
+            const auto sample = [&] {
+                for (const auto& packet : readUsb(c))
+                    for (const auto byte : packet) std::printf("%02x", unsigned(byte));
+                std::printf("|");
+                while (const auto* packet = c.dinOutput()) {
+                    for (unsigned i = 1; i < packet->size(); ++i) std::printf("%02x", unsigned((*packet)[i]));
+                    c.popDin();
+                }
+                std::puts("");
+            };
+            for (const bool shift : {false, true}) {
+                if (shift) { edge(Button::shift, true); clear(c); }
+                for (const auto key : keys) {
+                    edge(key, true);
+                    sample();
+                    edge(key, false);
+                    sample();
+                }
+                if (shift) { edge(Button::shift, false); clear(c); }
+            }
+
+            edge(Button::shift, true);
+            clear(c);
+            edge(Button::loop, true);
+            sample();
+            edge(Button::shift, false);
+            clear(c);
+            edge(Button::loop, false);
+            sample();
+
+            edge(Button::loop, true);
+            sample();
+            edge(Button::shift, true);
+            clear(c);
+            edge(Button::loop, false);
+            sample();
+        }
+    }
+}
+
 void startupLights()
 {
     const auto print = [] {
@@ -1581,6 +1695,8 @@ int main(int argc, char** argv)
     if (command == "host-row-clear") hostRowClear();
     if (command == "host-mixed-rows") hostMixedRows();
     if (command == "button-lights") buttonLights();
+    if (command == "transport-lights") transportLights();
+    if (command == "transport-controls") transportControls();
     if (command == "startup-lights") startupLights();
     if (command == "global-menu" && argc == 3) globalMenu(std::atoi(argv[2]));
     if (command == "global-effects") globalEffects();

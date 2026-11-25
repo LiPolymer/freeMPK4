@@ -106,7 +106,9 @@ void Controller::begin(const Presets& presets, unsigned index)
         std::copy_n(mpk4_key_curve_defaults[i], curves_[i].size(), curves_[i].begin());
     hostPadColours_.fill({});
     hostPadModes_.fill(6);
+    hostButtons_.fill({});
     preferNks_ = false;
+    loopShortcut_ = false;
     load(index < programCount ? index : 0);
     hostAutoSelectPending_ = true;
 }
@@ -239,7 +241,9 @@ void Controller::activateProgram(const Program& program)
     tapCount_ = tapIndex_ = 0;
     hostPadColours_.fill({});
     hostPadModes_.fill(6);
-    hostButtons_.fill({});
+    // Transport lamps retain their feedback and effect phase across program loads.
+    for (const auto button : {Button::tap, Button::minus, Button::plus, Button::shift})
+        hostButtons_[static_cast<unsigned>(button)] = {};
     for (unsigned i = 0; i < knobValues_.size(); ++i) knobValues_[i] = seven(current_.knob(i).low);
     if (current_.bytes[0x13] >= 30) setTempo(current_.bytes[0x13]);
     show(Screen::home);
@@ -688,10 +692,14 @@ void Controller::buttonCc(Byte control, bool down)
 
 void Controller::button(unsigned index, bool down)
 {
+    if (index >= heldButtons_.size()) return;
     using B = Button;
     const auto key = static_cast<B>(index);
-    if (index < sizeof buttonControls && buttonControls[index] < 128 && (key != B::loop || !shift_))
+    const bool loop = key == B::loop;
+    if (loop && down) loopShortcut_ = shift_;
+    if (index < sizeof buttonControls && buttonControls[index] < 128 && (!loop || !loopShortcut_))
         buttonCc(buttonControls[index], down);
+    if (loop && !down) loopShortcut_ = false;
     heldButtons_[index] = down;
     if (key == B::shift) {
         shift_ = down;
@@ -772,7 +780,7 @@ void Controller::button(unsigned index, bool down)
     case B::minus: adjust(-1); break;
     case B::plus: adjust(1); break;
     case B::loop:
-        if (shift_) show(Screen::global);
+        if (loopShortcut_) show(Screen::global);
         break;
     default: break;
     }
@@ -789,8 +797,8 @@ void Controller::input(const InputEvent& event, std::uint32_t now)
     case InputKind::padOn: if (index < pads_.size()) padDown(index, event.value); break;
     case InputKind::padPressure: if (index < pads_.size()) padPressure(index, event.value); break;
     case InputKind::padOff: if (index < pads_.size()) padUp(index); break;
-    case InputKind::buttonDown: if (index < heldButtons_.size()) button(index, true); break;
-    case InputKind::buttonUp: if (index < heldButtons_.size()) button(index, false); break;
+    case InputKind::buttonDown: button(index, true); break;
+    case InputKind::buttonUp: button(index, false); break;
     case InputKind::knob: if (index < knobValues_.size()) knob(index, event.delta); break;
     case InputKind::encoder:
         if (screen_ == Screen::home) {

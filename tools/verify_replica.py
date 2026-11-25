@@ -516,6 +516,8 @@ def check_controller(stock, image, exe):
     pristine = bytes(stock.mem_read(RAM, 0x18000))
     check_button_lights(stock, pristine, native)
     check_startup_lights(stock, pristine, image, native)
+    check_transport_lights(stock, pristine, image, native)
+    check_transport_controls(stock, pristine, native)
     check_menu_controls(stock, pristine, image, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
@@ -683,6 +685,187 @@ def check_startup_lights(stock, pristine, image, native):
     for i, (got, want) in enumerate(zip(actual, expected)):
         assert got == want, (i, got, want)
     print("Pre-preset LEDs and 48 load/press/release frames match v1.43 on all 42 channels at 32 PWM levels")
+
+
+def check_transport_lights(stock, pristine, image, native):
+    # Physical transport keys, feedback notes, and indices in the stock LED table.
+    keys = (13, 16, 17, 18, 19)
+    notes = (73, 74, 76, 77, 78)
+    led_indices = range(11, 16)
+    slots = (0, 1, 15, 2)
+    timer = RAM + 0x104C0
+    packet = RAM + 0x12000
+    expected = []
+
+    def sample(tag):
+        pwm = stock.mem_read(RAM + 0xF7C0, 320)
+        loop_pwm = stock.mem_read(RAM + 0x100F8, 64)
+        levels = []
+        for index in led_indices:
+            pin = stock.mem_read(RAM + index * 32, 1)[0]
+            if index == 12:  # Loop uses a dedicated GPIO rather than the LED chain.
+                level = sum(loop_pwm)
+            else:
+                level = sum(not (pwm[step * 5 + pin // 8] & (1 << (pin % 8))) for step in range(64))
+            levels.append(level // 2)
+        expected.append((tag, levels))
+
+    def feedback(cable, index, channel, velocity, status=0x90):
+        stock.mem_write(packet, bytes((status | channel, notes[index], velocity)))
+        call(stock, 0x0800F534, cable, packet)
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def finish_led_wait(machine, address, size, user):
+        machine.mem_write(timer, struct.pack("<Q", 51))
+        skip(machine, address, size, user)
+
+    stubs = (0x08010584, 0x08010614, 0x08011642, 0x0801DF7A, 0x0801B67E, 0x0800C2B6,
+             0x0800F2B0, 0x0801BB16, 0x08020674, 0x0802066C)
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr) for addr in stubs]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, finish_led_wait, begin=0x0801BC6E, end=0x0801BC6E))
+    try:
+        for profile, slot in enumerate(slots):
+            stock.mem_write(RAM, pristine)
+            stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
+            stock.mem_write(RAM + 0x105E0, b"\x04")
+            call(stock, 0x0801BB60)
+            call(stock, 0x0801B2E2, slot, 0)
+            sample((slot, "idle"))
+            for shift in (False, True):
+                if shift:
+                    call(stock, 0x0801F87A, 11)
+                for key in keys:
+                    call(stock, 0x0801F87A, key)
+                    sample((slot, "press", shift, key))
+                    call(stock, 0x0801FE7C, key)
+                    sample((slot, "release", shift, key))
+            call(stock, 0x0801FE7C, 11)
+            for cable in range(4):
+                for index in range(5):
+                    feedback(cable, index, 6, 17)
+                sample((slot, "feedback on", cable))
+                for index in range(5):
+                    status, velocity = (0x80, 17) if index % 2 else (0x90, 0)
+                    feedback(cable, index, 0, velocity, status)
+                sample((slot, "feedback off", cable))
+
+            active_cable = (profile + 1) % 4
+            stock.mem_write(timer, struct.pack("<Q", 100 * 50))
+            for index, mode in enumerate((6, 11, 9, 0, 4)):
+                feedback(active_cable, index, mode, 0 if index == 3 else 127)
+            next_slot, after_slot = slots[(profile + 1) % 4], slots[(profile + 2) % 4]
+            start = 0x3D000 + after_slot * 0x200
+            live_write = vendor_message(0x64, 0, *image[start:start + 275])
+            for elapsed in range(751):
+                stock.mem_write(timer, struct.pack("<Q", (100 + elapsed) * 50))
+                for index in led_indices:
+                    stock.mem_write(RAM + 0x105B0, bytes((index,)))
+                    call(stock, 0x0801BE9C)
+                if elapsed == 20:
+                    call(stock, 0x0801B2E2, next_slot, 0)
+                if elapsed == 70:
+                    feedback(active_cable, 0, 0, 0)
+                if elapsed == 140:
+                    for value in live_write:
+                        call(stock, 0x0800C8A4, 0, value)
+                if elapsed == 220:
+                    call(stock, 0x0801B2E2, after_slot, 0)
+                if elapsed == 500:
+                    feedback((profile + 3) % 4, 0, 0, 0)
+                if elapsed % 5 == 0:
+                    sample((slot, "effects and preset changes", elapsed))
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_write(RAM, pristine)
+
+    actual = [list(map(int, line.split())) for line in native("transport-lights").splitlines()]
+    assert len(actual) == len(expected)
+    for got, (tag, want) in zip(actual, expected):
+        assert got == want, (tag, got, want)
+    print(f"{len(expected)} transport LED frames match across all profiles, key actions, feedback and preset changes")
+
+
+def check_transport_controls(stock, pristine, native):
+    undo, loop, play, record, overdub = (13, 16, 17, 18, 19)
+    shift = 11
+    expected = []
+    usb = bytearray()
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def configured(machine, address, size, user):
+        machine.reg_write(UC_ARM_REG_R0, 3)
+        skip(machine, address, size, user)
+
+    def send_usb(machine, address, size, user):
+        usb.extend(machine.mem_read(machine.reg_read(UC_ARM_REG_R2), machine.reg_read(UC_ARM_REG_R3)))
+        skip(machine, address, size, user)
+
+    def flush():
+        usb.clear()
+        stock.mem_write(RAM + 0x105BF, b"\x00\x00")
+        call(stock, 0x0800C46E)
+        size = stock.mem_read(RAM + 0x105BF, 1)[0]
+        din = stock.mem_read(RAM + 0x101F8, size) if size else b""
+        return f"{usb.hex()}|{din.hex()}"
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr) for addr in
+             (0x08010584, 0x08010614, 0x08011642, 0x0801DF7A, 0x0801B67E, 0x0801BB16)]
+    for addr, callback in ((0x080112EC, configured), (0x08010B22, send_usb)):
+        hooks.append(stock.hook_add(UC_HOOK_CODE, callback, begin=addr, end=addr))
+    try:
+        for slot in range(16):
+            for din in (0, 1):
+                for release_cc in (0, 1):
+                    stock.mem_write(RAM, pristine)
+                    stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
+                    stock.mem_write(RAM + 0x105E0, b"\x04")
+                    stock.mem_write(RAM + 0x105B2, b"\x01")
+                    stock.mem_write(RAM + 0x89F, b"\x01")
+                    stock.mem_write(RAM + 0x58E, bytes((din,)))
+                    call(stock, 0x0801B2E2, slot, 0)
+                    stock.mem_write(RAM + 0xF91B, bytes((release_cc,)))
+                    flush()
+                    ticks = 0
+
+                    def edge(key, down, compare=True):
+                        nonlocal ticks
+                        ticks += 700 * 50
+                        stock.mem_write(RAM + 0x104C0, struct.pack("<Q", ticks))
+                        call(stock, 0x0801F87A if down else 0x0801FE7C, key)
+                        output = flush()
+                        if compare:
+                            expected.append(((slot, din, release_cc, key, down, ticks), output))
+
+                    for held in (False, True):
+                        if held:
+                            edge(shift, True, False)
+                        for key in (undo, loop, play, record, overdub):
+                            edge(key, True)
+                            edge(key, False)
+                        if held:
+                            edge(shift, False, False)
+                    edge(shift, True, False)
+                    edge(loop, True)
+                    edge(shift, False, False)
+                    edge(loop, False)
+                    edge(loop, True)
+                    edge(shift, True, False)
+                    edge(loop, False)
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+        stock.mem_write(RAM, pristine)
+
+    actual = native("transport-controls").splitlines()
+    assert len(actual) == len(expected)
+    for got, (tag, want) in zip(actual, expected):
+        assert got == want, (tag, got, want)
+    print(f"{len(expected)} transport key edges match v1.43 across all 16 slots, on USB and MIDI DIN")
 
 
 def check_menu_controls(stock, pristine, image, native):

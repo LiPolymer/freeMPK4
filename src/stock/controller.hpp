@@ -284,7 +284,7 @@ private:
     bool arpEven_ = true, repeatEven_ = true;
     bool usbOnline_ = false, externalRunning_ = false, skipFirstClock_ = false, tapSeen_ = false;
     bool metronomeSounding_ = false;
-    bool editing_ = false, shift_ = false, sustain_ = false;
+    bool editing_ = false, shift_ = false, loopShortcut_ = false, sustain_ = false;
     bool pedalKnown_ = false, pedalHigh_ = false, arpHeld_ = false, repeatHeld_ = false;
     std::uint32_t arpPress_ = 0, repeatPress_ = 0;
     bool arpHoldUsed_ = false, repeatHoldUsed_ = false;
