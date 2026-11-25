@@ -207,6 +207,7 @@ private:
     void silence();
     void seekRates(unsigned position);
     void resetClock();
+    unsigned activeHostCable() const;
     int hostProfile() const;
 
     Presets presets_{};

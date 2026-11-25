@@ -266,6 +266,85 @@ void hostSmoke()
     std::puts("DAW startup, display, Pad routing, transport feedback and NKS controls OK");
 }
 
+void hostKnobHandoff()
+{
+    for (const unsigned cable : {2u, 3u}) {
+        for (const bool hostSelect : {true, false}) {
+            Controller c;
+            c.begin(defaults(), 0);
+            c.setUsb(true);
+            const auto cableCin = static_cast<Byte>((cable << 4) | 0x0b);
+            const auto turnAndCheck = [&](unsigned knob, int step, Byte value, Byte route) {
+                turn(c, InputKind::knob, knob, step, 10);
+                const Byte cc = 24 + knob;
+                const auto usb = readUsb(c);
+                if (route == 0x1b) {
+                    assert((usb == std::vector<UsbMidiPacket>{{route, 0xb0, cc, value}}));
+                } else {
+                    assert((usb == std::vector<UsbMidiPacket>{{0x0b, 0xb0, cc, value}, {route, 0xb0, cc, value}}));
+                }
+                assert(c.dinOutput() && *c.dinOutput() == (UsbMidiPacket{0x4b, 0xb0, cc, value}));
+                c.popDin();
+            };
+
+            hostCommand(c, 1, 0x2c, {1});
+            turnAndCheck(0, 1, 1, 0x1b);
+            turnAndCheck(0, -1, 127, 0x1b);
+
+            const Byte screenProfile = cable == 2 ? 1 : 3;
+            if (hostSelect) {
+                hostCommand(c, cable, 0x2d, {screenProfile});
+            } else {
+                if (cable == 3) hostCommand(c, cable, 0x1c, {screenProfile});
+                press(c, Button::daw, 10);
+            }
+            hostCommand(c, cable, 0x1c, {screenProfile});
+            assert(c.selected() == (cable == 2 ? 1 : 15));
+            clear(c);
+            turnAndCheck(0, 1, 1, cableCin);
+            turnAndCheck(0, 1, 2, cableCin);
+
+            // Simulate a DAW request arriving after another host takes over.
+            hostCommand(c, cable, 0x12, {0, 64});
+            hostCommand(c, 1, 0x2c, {1});
+            turnAndCheck(0, 1, 65, cableCin);
+            turnAndCheck(0, -1, 64, cableCin);
+            hostCommand(c, 1, 0x12, {0, 127});
+            turnAndCheck(0, -1, 63, cableCin);
+            for (Byte knob = 1; knob < 8; ++knob) {
+                hostCommand(c, cable, 0x12, {knob, 64});
+                turnAndCheck(knob, -1, 63, cableCin);
+            }
+
+            hostCommand(c, cable, 0x2c, {1});
+            turnAndCheck(0, -1, 127, cableCin);
+            hostCommand(c, 0, 0x2c, {0});
+            hostCommand(c, 0, 0x12, {0, 64});
+            turnAndCheck(0, -1, 63, cableCin);
+
+            press(c, Button::daw, 10);
+            assert(c.selected() == 0);
+            clear(c);
+            hostCommand(c, cable, 0x2c, {0});
+            turnAndCheck(0, 1, 1, 0x1b);
+            turnAndCheck(0, -1, 127, 0x1b);
+        }
+    }
+
+    auto presets = defaults();
+    presets[2].bytes[Program::knobOffset(1) + 3] = 1;
+    Controller user;
+    user.begin(presets, 2);
+    user.setUsb(true);
+    hostCommand(user, 0, 0x12, {0, 64});
+    hostCommand(user, 1, 0x2c, {1});
+    hostCommand(user, 2, 0x12, {0, 0});
+    turn(user, InputKind::knob, 0, -1);
+    turn(user, InputKind::knob, 1, -1);
+    assert((readUsb(user) == std::vector<UsbMidiPacket>{{0x0b, 0xb0, 24, 63}, {0x0b, 0xb0, 25, 127}}));
+    std::puts("Four Plugin and NKS knob handoffs passed with delayed host writes, all eight knobs and return to DAW");
+}
+
 void panelSmoke()
 {
     for (unsigned cable : {1u, 3u}) {
@@ -898,6 +977,7 @@ int main(int argc, char** argv)
     const std::string_view command = argv[1];
     if (command == "smoke") smoke();
     if (command == "host-smoke") hostSmoke();
+    if (command == "host-knob-handoff") hostKnobHandoff();
     if (command == "panel-smoke") panelSmoke();
     if (command == "button-lights") buttonLights();
     if (command == "startup-lights") startupLights();

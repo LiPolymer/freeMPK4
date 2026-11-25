@@ -156,6 +156,11 @@ def check_host_sessions(stock, pristine, image, native):
         (3, 0x19), (3, 0x2B, 0), (3, 0x2B), (3, 0x2D, 0), (1, 0x1C, 2),
         (2, 0x2D, 1), (2, 0x1C, 1), (2, 0x2D, 2), (2, 0x2D), (0, 0x13, 2),
     ])
+    for slot, cable, mode in ((0, 1, 0), (1, 2, 1), (15, 3, 3)):
+        count += session(slot, [
+            (cable, 0x12, 0, 64), (cable, 0x60, 0, 0, 0, 0), (0, 0x2C),
+            (cable, 0x2D, mode), (cable, 0x60, 0, 0, 0, 0),
+        ])
     print(f"{count} stateful DAW, Plugin and NKS SysEx exchanges match v1.43 on all four cables")
 
 
@@ -286,6 +291,7 @@ def check_controller(stock, image, exe):
 
     print(native("smoke"))
     print(native("host-smoke"))
+    print(native("host-knob-handoff"))
     print(native("panel-smoke"))
     print(native("timing-smoke"))
     print(native("pattern-smoke"))

@@ -539,8 +539,7 @@ void Controller::shiftPad(unsigned index)
     }
     if (index >= 1 && index <= 3) {
         padMode_ = current_.bytes[0x16] = index == 3 ? 0 : index;
-        const auto cable = selected_ < 2 ? selected_ + 1 : selected_ == 15 ? 3u : 0u;
-        reply(cable, 0x2a, &padMode_, 1);
+        reply(activeHostCable(), 0x2a, &padMode_, 1);
     } else if (index == 4 || index == 6) {
         auto& enabled = index == 4 ? chord_ : scale_;
         enabled ^= 1;
@@ -946,6 +945,11 @@ void Controller::enter()
     else if (settingCount()) editing_ = !editing_;
 }
 
+unsigned Controller::activeHostCable() const
+{
+    return selected_ < 2 ? selected_ + 1 : selected_ == 15 ? 3u : mainPort;
+}
+
 int Controller::hostProfile() const
 {
     if (selected_ == 0) return 1;
@@ -1091,8 +1095,7 @@ void Controller::advanceButtonLights()
 
 void Controller::hostFeedback(unsigned cable, const UsbMidiPacket& packet)
 {
-    const unsigned activeCable = selected_ < 2 ? selected_ + 1 : selected_ == 15 ? 3u : 0u;
-    if (cable != activeCable) return;
+    if (cable != activeHostCable()) return;
     const auto note = packet[2];
     const Byte velocity = (packet[0] & 15) == 9 ? packet[3] & 127 : 0;
     const Byte mode = velocity ? packet[1] & 15 : 16;

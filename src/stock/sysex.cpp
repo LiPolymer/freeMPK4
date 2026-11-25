@@ -156,6 +156,9 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
     const Byte* payload = data + 7;
     const auto profile = profileForCable[cable];
     const Byte activeProfile = hostProfile() + 1;
+    // The Main port can configure the device. Host ports can only write
+    // live knob state while their program is active.
+    const bool canWriteKnobs = cable == 0 || cable == activeHostCable();
     switch (command) {
     case 0x10:
         if (cable && size >= 2 && payload[0] <= 4 && payload[1] < 5) {
@@ -182,7 +185,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         }
         break;
     case 0x12:
-        if (size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
+        if (canWriteKnobs && size == 2 && payload[0] < knobValues_.size()) knobValues_[payload[0]] = payload[1];
         break;
     case 0x13: {
         const auto index = size == 1 ? payload[0] : keyCurve_;
@@ -259,7 +262,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         break;
     case 0x2c:
         if (!size) reply(cable, command, &current_.bytes[Program::knobOffset(0) + 3], 1);
-        if (size == 1 && payload[0] < 2) {
+        if (canWriteKnobs && size == 1 && payload[0] < 2) {
             for (unsigned i = 0; i < knobValues_.size(); ++i)
                 current_.bytes[Program::knobOffset(i) + 3] = payload[0];
         }
@@ -384,7 +387,7 @@ void Controller::sysexCommand(unsigned cable, const Byte* data, unsigned n)
         }
         break;
     case 0x70:
-        if (cable == (selected_ < 2 ? selected_ + 1 : selected_ == 15 ? 3u : 0u) && size % 13 == 0) {
+        if (cable == activeHostCable() && size % 13 == 0) {
             for (unsigned off = 0; off < size; off += 13) {
                 const auto* group = payload + off;
                 if (group[0] < hostPadColours_.size()) {
