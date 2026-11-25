@@ -515,52 +515,121 @@ def check_repeat_grid(stock, native):
     print("24 Note Repeat grids match the v1.43 division and swing intervals at 50% gate")
 
 
+def stock_arp_trace(stock, pristine, image, mode, octaves, mutate, steps,
+                    division=4, swing=0, edit=None, external=False):
+    stock.mem_write(RAM, pristine)
+    stock.mem_write(RAM + 0xF900, image[0x3D400:0x3D400 + 275])
+    for index, (pitch, order) in enumerate(((48, 2), (52, 1), (55, 3))):
+        key = RAM + 0xE0A0 + index * 40
+        stock.mem_write(key + 0x1F, bytes([order, order]))
+        stock.mem_write(key + 0x10, bytes([0, pitch, 90 + index]))
+    pattern = bytearray(image[0x3A000:0x3A019])
+    pattern[1:5] = bytes((mode, division, octaves, swing))
+    if steps:
+        pattern[9:] = steps
+    stock.mem_write(RAM + 0xFD14, bytes(pattern))
+    stock.mem_write(RAM + 0xF2A4, bytes(pattern))
+    stock.mem_write(RAM + 0x58B, bytes([1, bool(steps)]))  # Arp enable, Pattern enable
+    stock.mem_write(RAM + 0x583, b"\x01")                 # Latch
+    stock.mem_write(RAM + 0x584, bytes([bool(mutate), mutate, 50]))
+    stock.mem_write(RAM + 0x10587, b"\x01")               # Reset the grid
+    stock.mem_write(RAM + 0x1058C, b"\x01")               # Chord is latched
+    if external:
+        stock.mem_write(RAM + 0x587, b"\x01")
+        stock.mem_write(RAM + 0x105B8, b"\x01")
+    call(stock, 0x08016C30)
+    call(stock, 0x08018A78, division, swing)
+    events = []
+
+    def event(machine, address, _size, _user):
+        on = int(address == 0x08019628)
+        pitch = machine.reg_read(UC_ARM_REG_R1) & 255
+        velocity = machine.reg_read(UC_ARM_REG_R2) & 255
+        events.append((pulse, on, pitch, velocity))
+
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    def knob_input(machine, _address, _size, _user):
+        index = machine.mem_read(machine.reg_read(UC_ARM_REG_R6), 1)[0]
+        machine.reg_write(UC_ARM_REG_R5, (2 * delta) & 0xffffffff)
+        machine.reg_write(UC_ARM_REG_PC, 0x080209AF if index == knob else 0x08021307)
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, event, begin=addr, end=addr)
+             for addr in (0x08019628, 0x080196BC)]
+    try:
+        if edit:
+            field, edit_at, delta, source = edit
+            stock.mem_write(RAM + 0x105CC, b"\x02")
+            stock.mem_write(RAM + 0x105E0, b"\x0f")  # Arp Setup
+            stock.mem_write(RAM + 0x105E4, bytes((1, field)))
+            hooks.extend(stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+                         for addr in (0x08012024, 0x080215F0, 0x08021340, 0x0801B5EE, 0x0801BB16))
+            if source == 1:
+                knob, steps_per_edit = {1: (2, 11), 2: (0, 11), 3: (3, 11), 4: (1, 6), 9: (6, 4)}[field]
+                hooks.append(stock.hook_add(UC_HOOK_CODE, knob_input, begin=0x080207D8, end=0x080207D8))
+        for pulse in range(241):
+            stock.mem_write(RAM + 0x10534, struct.pack("<I", pulse))
+            call(stock, 0x080174A4)
+            if edit and pulse == edit_at:
+                if source == 0:
+                    call(stock, 0x08021C40, delta & 0xffffffff)
+                elif source == 1:
+                    for _ in range(steps_per_edit):
+                        call(stock, 0x080207A4)
+                else:
+                    stock.mem_write(RAM + 0x10574, b"\x01")  # Hold Arp for the key shortcut.
+                    call(stock, 0x080168F4, division + delta, 90)
+                    stock.mem_write(RAM + 0x10574, b"\x00")
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+    return events
+
+
 def check_arp_grid(stock, pristine, image, native):
     cases = [(mode, octaves, 0, b"") for mode in range(7) for octaves in (0, 1)]
     cases += [(0, 1, 23, b""), (5, 1, 50, b"")]
     cases += [(0, 0, 0, bytes(steps + [1] * 12))
               for steps in ([3, 9, 1, 5], [1, 13, 1, 5], [5, 5, 5, 1], [5, 9, 0, 1])]
     for mode, octaves, mutate, steps in cases:
-        stock.mem_write(RAM, pristine)
-        stock.mem_write(RAM + 0xF900, image[0x3D400:0x3D400 + 275])
-        for index, (pitch, order) in enumerate(((48, 2), (52, 1), (55, 3))):
-            key = RAM + 0xE0A0 + index * 40
-            stock.mem_write(key + 0x1F, bytes([order, order]))
-            stock.mem_write(key + 0x10, bytes([0, pitch, 90 + index]))
-        pattern = bytearray(image[0x3A000:0x3A019])
-        pattern[1:5] = bytes((mode, 4, octaves, 0))
-        if steps:
-            pattern[9:] = steps
-        stock.mem_write(RAM + 0xFD14, bytes(pattern))
-        stock.mem_write(RAM + 0xF2A4, bytes(pattern))
-        stock.mem_write(RAM + 0x58B, bytes([1, bool(steps)]))  # Arp enable, Pattern enable
-        stock.mem_write(RAM + 0x583, b"\x01")                 # Latch
-        stock.mem_write(RAM + 0x584, bytes([bool(mutate), mutate, 50]))
-        stock.mem_write(RAM + 0x10587, b"\x01")               # Reset the grid
-        stock.mem_write(RAM + 0x1058C, b"\x01")               # Chord is latched
-        call(stock, 0x08016C30)
-        call(stock, 0x08018A78, 4, 0)
-        expected = []
-
-        def event(machine, address, _size, _user):
-            on = int(address == 0x08019628)
-            pitch = machine.reg_read(UC_ARM_REG_R1) & 255
-            velocity = machine.reg_read(UC_ARM_REG_R2) & 255
-            expected.append((pulse, on, pitch, velocity))
-
-        hooks = [stock.hook_add(UC_HOOK_CODE, event, begin=addr, end=addr)
-                 for addr in (0x08019628, 0x080196BC)]
-        try:
-            for pulse in range(241):
-                stock.mem_write(RAM + 0x10534, struct.pack("<I", pulse))
-                call(stock, 0x080174A4)
-        finally:
-            for hook in hooks:
-                stock.hook_del(hook)
+        expected = stock_arp_trace(stock, pristine, image, mode, octaves, mutate, steps)
         actual = [tuple(map(int, line.split()))
                   for line in native("arp-grid", mode, octaves, mutate, steps.hex()).splitlines()]
         assert actual == expected, (mode, octaves, mutate, steps.hex(), actual, expected)
     print(f"{len(cases)} Arp event traces match v1.43 notes, velocities and 96 PPQN pulse positions")
+
+
+def check_arp_live_edits(stock, pristine, image, native):
+    cases = (
+        # Field, delta, initial division and swing offset, edit pulses.
+        (2, 1, 4, 0, (5, 7, 15, 29, 39)),     # DIV: faster, across the gate or grid edge
+        (2, -1, 5, 0, (5, 16, 32, 47)),       # DIV: slower
+        (4, 1, 4, 12, (5, 29, 47)),           # SWING: cross an integer pulse boundary
+        (4, -1, 4, 13, (14, 29, 47)),
+        (4, -1, 4, 0, (5, 29)),               # SWING at minimum
+        (2, 1, 7, 0, (2, 5)),                 # DIV at maximum
+        (9, -1, 2, 0, (5, 29, 50, 80)),       # GATE: changes the next gate's length
+        (1, 1, 4, 0, (5, 29, 39)),            # MODE
+        (3, 1, 4, 0, (5, 29, 39)),            # OCT
+    )
+    accented = bytes([1, 3, 1, 3, 1, 3, 1, 3] + [1] * 8)
+    count = 0
+    for field, delta, division, swing, pulses in cases:
+        sources = (0, 1, 2) if field == 2 and division == 4 else (0, 1)
+        for source in sources:
+            for steps in (b"", accented):
+                for external in (False, True):
+                    for pulse in pulses:
+                        edit = (field, pulse, delta, source)
+                        expected = stock_arp_trace(stock, pristine, image, 0, 0, 0, steps,
+                                                   division, swing, edit, external)
+                        actual = [tuple(map(int, line.split())) for line in native(
+                            "arp-live-edit", division, swing, *edit, int(external), steps.hex()).splitlines()]
+                        case = division, swing, edit, external, bool(steps)
+                        assert actual == expected, (case, actual, expected)
+                        count += 1
+    print(f"{count} live Arp edits match v1.43 note edges on internal and external clock")
 
 
 def check_controller(stock, image, exe):
@@ -633,6 +702,7 @@ def check_controller(stock, image, exe):
     check_pitch(stock, pristine, native)
     check_repeat_grid(stock, native)
     check_arp_grid(stock, pristine, image, native)
+    check_arp_live_edits(stock, pristine, image, native)
 
 
 def check_button_lights(stock, pristine, native):

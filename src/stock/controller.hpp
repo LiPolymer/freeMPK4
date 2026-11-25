@@ -250,6 +250,8 @@ private:
     void stopGeneratedNotes();
     void buildArpSequence();
     void performArp(Byte step, unsigned length, bool ratchet);
+    Byte arpStepFlags() const;
+    void syncArpTiming();
     void resetArpStep();
     void resetRepeatStep();
     void setArp(bool enabled);
@@ -311,9 +313,10 @@ private:
     int arpKnobTravel_ = 0;
     unsigned arpStep_ = 0, arpGrid_ = 0, arpPulse_ = 0, repeatPulse_ = 0, clockCount_ = 0;
     unsigned arpInterval_ = 48, repeatInterval_ = 48, externalPulses_ = 0;
+    unsigned arpGateEnd_ = 0;
     std::array<ArpNote, Controls::keyCount * 5 * 8> arpSequence_{};
     unsigned arpCount_ = 0, mutateCarry_ = 0, randomCarry_ = 0;
-    bool arpSequenceDirty_ = true;
+    bool arpSequenceDirty_ = true, arpTimingDirty_ = false, arpGatePending_ = false;
     unsigned ratchetAt_ = 0, ratchetLength_ = 0;
     bool arpEven_ = true, repeatEven_ = true;
     bool usbOnline_ = false, externalRunning_ = false, skipFirstClock_ = false, tapSeen_ = false;
@@ -329,6 +332,7 @@ private:
     Byte bank_ = 0, octave_ = 4, padMode_ = 0, keyCurve_ = 1, transpose_ = 0;
     Byte arp_ = 0, latch_ = 0, repeat_ = 0, full_ = 0, metronome_ = 0, extClock_ = 0;
     Byte arpDiv_ = 2, arpMode_ = 0, arpOct_ = 0, arpGate_ = 50, arpSwing_ = 50;
+    Byte arpPlayingMode_ = 0, arpPlayingOctaves_ = 0;
     Byte repeatDiv_ = 2;
     Byte chord_ = 0, chordMode_ = 0, inversion_ = 0;
     Byte scale_ = 0, scaleMode_ = 1, scaleRoot_ = 0, nonScale_ = 0;

@@ -182,10 +182,8 @@ void drawMenuRows(Display::Canvas& canvas, const View& view)
         const bool valueFocus = active && view.editing;
         if (labelFocus) {
             canvas.fillRect(2, y + 2, split - 3, rowHeight - 3, menuFocus);
-            canvas.fillRect(2, y + 2, 2, rowHeight - 3, accent);
         } else if (valueFocus) {
             canvas.fillRect(split + 2, y + 2, railX - split - 4, rowHeight - 3, menuFocus);
-            canvas.fillRect(split + 2, y + 2, 2, rowHeight - 3, accent);
         }
         const int nameCount = std::strlen(name);
         const int nameScale = textWidth(name, nameCount, 2, true) <= split - 7 ? 2 : 1;
@@ -193,7 +191,7 @@ void drawMenuRows(Display::Canvas& canvas, const View& view)
         text(canvas, split - 5 - nameWidth, y + (rowHeight - panelFont::height * nameScale) / 2,
              nameScale, labelFocus ? foreground : menuInk, name, nameCount, true);
         const int valueCount = std::strlen(choice);
-        const int valueScale = textWidth(choice, valueCount, 2, true) <= railX - valueX - 1 ? 2 : 1;
+        const int valueScale = textWidth(choice, valueCount, 2, true) <= railX - valueX ? 2 : 1;
         text(canvas, valueX, y + (rowHeight - panelFont::height * valueScale) / 2,
              valueScale, valueFocus ? foreground : menuInk, choice, valueCount, true);
     };

@@ -1370,10 +1370,12 @@ void localLayout()
     assert(c.view().screen == Screen::global);
     const auto browse = render();
     assert(browse[at(10, 27)] != browse[at(140, 27)]);
+    assert(browse[at(2, 27)] == browse[at(10, 27)]);
     press(c, Button::encoder, 4040);
     assert(c.view().editing);
     const auto edit = render();
     assert(edit[at(10, 27)] == browse[at(140, 27)] && edit[at(140, 27)] == browse[at(10, 27)]);
+    assert(edit[at(93, 27)] == edit[at(140, 27)]);
     assert(std::equal(browse.begin() + at(0, 48), browse.end(), edit.begin() + at(0, 48)));
     turn(c, InputKind::encoder, 0, 1, 4050);
     const auto changed = render();
@@ -1988,26 +1990,41 @@ void repeatGrid(Byte division, Byte swing)
     assert(edges == 5);
 }
 
-void arpGrid(Byte mode, Byte octaves, Byte mutate, const std::vector<Byte>& pattern)
+struct ArpEdit {
+    int division = 4, swing = 0, field = 0, pulse = -1, delta = 0, input = 0;
+    bool external = false;
+};
+
+void arpGrid(Byte mode, Byte octaves, Byte mutate, const std::vector<Byte>& pattern, ArpEdit edit = {})
 {
     Controller c;
     c.begin(defaults(), 2);
     c.setUsb(true);
     button(c, Button::arp, true, 0);
-    keyTap(c, 4);
+    keyTap(c, edit.division);
     keyTap(c, 8 + mode);
     keyTap(c, 15 + octaves);
+    if (edit.external) keyTap(c, 24);
     if (!pattern.empty()) keyTap(c, 20);
     if (mutate) keyTap(c, 22);
     button(c, Button::arp, false, 0);
-    if (mutate) {
+    if (mutate || edit.swing || edit.pulse >= 0) {
         button(c, Button::shift, true, 0);
         press(c, Button::arp);
         button(c, Button::shift, false, 0);
-        turn(c, InputKind::encoder, 0, 6);
-        press(c, Button::encoder);
-        turn(c, InputKind::encoder, 0, static_cast<int>(mutate) - 50);
-        press(c, Button::daw);
+        if (mutate || edit.swing) {
+            const int parameter = mutate ? 6 : 4;
+            turn(c, InputKind::encoder, 0, parameter);
+            press(c, Button::encoder);
+            turn(c, InputKind::encoder, 0, mutate ? static_cast<int>(mutate) - 50 : edit.swing);
+            press(c, Button::encoder);
+            turn(c, InputKind::encoder, 0, -parameter);
+        }
+        if (edit.pulse < 0) press(c, Button::daw);
+        else if (edit.input == 0) {
+            turn(c, InputKind::encoder, 0, edit.field);
+            press(c, Button::encoder);
+        }
     }
     if (!pattern.empty()) hostCommand(c, 0, 0x6b, pattern);
     press(c, Button::latch);
@@ -2016,12 +2033,31 @@ void arpGrid(Byte mode, Byte octaves, Byte mutate, const std::vector<Byte>& patt
     c.input({InputKind::keyOn, 0, 90, 0, 0}, 0);
     c.input({InputKind::keyOn, 7, 92, 0, 0}, 0);
     clear(c);
-    for (unsigned pulse = 0; pulse <= 240; ++pulse) {
-        const unsigned tick = (pulse * 31250 + 119) / 120;
-        c.advance(tick / 50, tick);
+    const auto emit = [&](unsigned pulse) {
         for (const auto& packet : readUsb(c)) {
             if (packet[0] != 0x09 && packet[0] != 0x08) continue;
             std::printf("%u %u %u %u\n", pulse, packet[0] == 0x09, unsigned(packet[2]), unsigned(packet[3]));
+        }
+    };
+    if (edit.external) c.receive({0x1f, 0xfa});
+    for (unsigned pulse = 0; pulse <= 240; ++pulse) {
+        const unsigned tick = edit.external ? pulse * 261 : (pulse * 31250 + 119) / 120;
+        c.advance(tick / 50, tick);
+        if (edit.external && pulse % 4 == 0) c.receive({0x1f, 0xf8});
+        emit(pulse);
+        if (static_cast<int>(pulse) == edit.pulse) {
+            if (edit.input == 0) turn(c, InputKind::encoder, 0, edit.delta, tick / 50);
+            else if (edit.input == 1) {
+                constexpr Byte knobs[] = {0, 2, 0, 3, 1, 0, 0, 0, 0, 6};
+                constexpr int thresholds[] = {11, 6, 11, 11, 11, 11, 4};
+                const auto knob = knobs[edit.field];
+                turn(c, InputKind::knob, knob, edit.delta * thresholds[knob], tick / 50);
+            } else {
+                button(c, Button::arp, true, tick / 50);
+                keyTap(c, edit.division + edit.delta, tick / 50);
+                button(c, Button::arp, false, tick / 50);
+            }
+            emit(pulse);
         }
     }
 }
@@ -2115,6 +2151,11 @@ int main(int argc, char** argv)
     if (command == "arp-grid") {
         assert(argc == 6);
         arpGrid(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), parseHex(argv[5]));
+    }
+    if (command == "arp-live-edit") {
+        assert(argc == 10);
+        arpGrid(0, 0, 0, parseHex(argv[9]), {std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]),
+                std::atoi(argv[5]), std::atoi(argv[6]), std::atoi(argv[7]), std::atoi(argv[8]) != 0});
     }
     if (command == "pitch") {
         assert(argc == 7);

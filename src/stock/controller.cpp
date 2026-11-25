@@ -369,6 +369,7 @@ void Controller::keyDown(unsigned index, Byte velocity)
             arpPulse_ = 0;
             arpStep_ = arpGrid_ = 0;
             arpEven_ = true;
+            arpGatePending_ = arpTimingDirty_ = false;
         }
     } else {
         keys_[index].directChannel = freeze_ ? freezeChannel_ : channel(current_.bytes[0x10]);
@@ -392,11 +393,10 @@ bool Controller::performanceKey(unsigned index)
 {
     if (arpHeld_) {
         arpHoldUsed_ = true;
-        arpSequenceDirty_ = true;
         if (index < 8) {
             arpDiv_ = index;
             if (screen_ == Screen::arp) field_ = arpDivisionField;
-            resetArpStep();
+            arpTimingDirty_ = arp_;
         } else if (index < 15) {
             arpMode_ = index - 8;
             if (screen_ == Screen::arp) field_ = arpModeField;
@@ -1034,7 +1034,8 @@ void Controller::adjustSetting(const Setting& s, int delta)
         if (value != *s.value) setKnobMode(value);
         return;
     }
-    if (s.value == &current_.bytes[0x14] && value != *s.value) {
+    const bool changed = value != *s.value;
+    if (s.value == &current_.bytes[0x14] && changed) {
         tapSeen_ = false;
         tapCount_ = tapIndex_ = 0;
     }
@@ -1043,10 +1044,10 @@ void Controller::adjustSetting(const Setting& s, int delta)
     *const_cast<Byte*>(s.value) = static_cast<Byte>(value & 127);
     if (s.value == &keyCurve_) current_.bytes[0x1c] = keyCurve_;
     if (s.value == &globals_.pedal) updateSustain();
-    if (s.value == &latch_ && !value) { setFreeze(false); arpKeys_ = keys_; }
-    if (screen_ == Screen::arp) arpSequenceDirty_ = true;
-    if (s.value == &arpDiv_ || s.value == &arpSwing_ || s.value == &patternEnabled_) resetArpStep();
-    if (s.value == &repeatDiv_ || s.value == &arpSwing_) resetRepeatStep();
+    if (s.value == &latch_ && !value) { setFreeze(false); arpKeys_ = keys_; arpSequenceDirty_ = true; }
+    if (changed && (s.value == &arpDiv_ || s.value == &arpSwing_)) arpTimingDirty_ = arp_;
+    if (changed && s.value == &patternEnabled_) resetArpStep();
+    if (changed && (s.value == &repeatDiv_ || s.value == &arpSwing_)) resetRepeatStep();
 }
 
 void Controller::enter()
@@ -1349,6 +1350,7 @@ void Controller::stopGeneratedNotes()
 void Controller::seekRates(unsigned position)
 {
     stopGeneratedNotes();
+    arpTimingDirty_ = arpGatePending_ = false;
     mutateCarry_ = randomCarry_ = 0;
     arpSequenceDirty_ = true;
     const auto seek = [position](Byte div, Byte swing, unsigned& pulse, unsigned& interval, bool& even) {
@@ -1471,6 +1473,7 @@ void Controller::resetArpStep()
     releaseArp();
     arpPulse_ = arpStep_ = arpGrid_ = 0;
     arpEven_ = true;
+    arpTimingDirty_ = arpGatePending_ = false;
     arpSequenceDirty_ = true;
 }
 
@@ -1490,13 +1493,13 @@ void Controller::buildArpSequence()
         for (unsigned i = 0; i < key.count; ++i)
             notes[count++] = {{key.pitch[i], key.velocity}, key.order};
     }
-    const auto mode = playingPattern_.mode;
+    const auto mode = arpPlayingMode_;
     std::sort(notes.begin(), notes.begin() + count, [mode](const auto& lhs, const auto& rhs) {
         if (mode == 4 && lhs.order != rhs.order) return lhs.order < rhs.order;
         return mode == 1 ? lhs.note.pitch > rhs.note.pitch : lhs.note.pitch < rhs.note.pitch;
     });
 
-    const unsigned baseCount = count * (playingPattern_.octaves + 1);
+    const unsigned baseCount = count * (arpPlayingOctaves_ + 1);
     arpCount_ = baseCount;
     if (mode == 2 && baseCount > 1) arpCount_ = 2 * baseCount - 2;
     if (mode == 3) arpCount_ = 2 * baseCount;
@@ -1530,15 +1533,17 @@ void Controller::buildArpSequence()
 
 void Controller::performArp(Byte flags, unsigned length, bool ratchet)
 {
-    if (arpSequenceDirty_ || (arpCount_ && arpStep_ % arpCount_ == 0)) buildArpSequence();
-    if (!arpCount_) return;
-    if (!(flags & stepOn)) {
-        if (!playingPattern_.rest) ++arpStep_;
-        return;
+    const bool newCycle = !arpCount_ || arpStep_ % arpCount_ == 0;
+    if (newCycle && !patternQueued_) {
+        if (arpCount_) arpStep_ = 0;
+        arpPlayingMode_ = arpMode_;
+        arpPlayingOctaves_ = arpOct_;
     }
-    const unsigned index = arpStep_++ % arpCount_;
-    const unsigned first = playingPattern_.mode == 6 ? 0 : index;
-    const unsigned end = playingPattern_.mode == 6 ? arpCount_ : index + 1;
+    if (arpSequenceDirty_ || newCycle) buildArpSequence();
+    if (!arpCount_ || !(flags & stepOn)) return;
+    const unsigned index = arpStep_ % arpCount_;
+    const unsigned first = arpPlayingMode_ == 6 ? 0 : index;
+    const unsigned end = arpPlayingMode_ == 6 ? arpCount_ : index + 1;
     for (unsigned i = first; i < end; ++i) {
         const auto note = arpSequence_[i];
         const auto velocity = seven(note.velocity + ((flags & stepAccent) ? playingPattern_.accent : 0));
@@ -1546,6 +1551,33 @@ void Controller::performArp(Byte flags, unsigned length, bool ratchet)
         arpSustained_[note.pitch] = flags & stepSustain;
         if (ratchet) arpRatchet_[note.pitch] = velocity;
     }
+}
+
+Byte Controller::arpStepFlags() const
+{
+    if (!patternEnabled_) return stepOn;
+    return playingPattern_.steps[arpGrid_ % playingPattern_.length];
+}
+
+void Controller::syncArpTiming()
+{
+    arpTimingDirty_ = false;
+    const auto pair = 2 * divisionTicks[arpDiv_];
+    const auto first = swingFirst(arpDiv_, arpSwing_);
+    const auto phase = clockCount_ % pair;
+    arpEven_ = phase >= first;
+    arpInterval_ = arpEven_ ? pair - first : first;
+    arpPulse_ = arpEven_ ? phase - first : phase;
+    const auto gate = std::max(1u, arpInterval_ * arpGate_ / 100);
+    arpGatePending_ = arpPulse_ < gate;
+    arpGateEnd_ = clockCount_ + (arpGatePending_ ? gate - arpPulse_ : 0);
+    // Realign to the running clock. A gate already in progress gets a new end,
+    // but the grid phase itself cannot generate a new Note On on the edit tick.
+    for (unsigned pitch = 0; pitch < arpSounding_.size(); ++pitch) {
+        if (arpSounding_[pitch] && !arpSustained_[pitch]) arpEnds_[pitch] = arpGateEnd_;
+    }
+    ratchetAt_ = 0;
+    arpRatchet_.fill(0);
 }
 
 void Controller::clockPulse()
@@ -1561,30 +1593,42 @@ void Controller::clockPulse()
     };
 
     if (arp_) {
+        const bool realign = arpTimingDirty_;
+        if (realign) syncArpTiming();
         releaseArp(false);
-        if (arpPulse_ == 0) {
+        // The note and Pattern cursors advance at the gate's closing edge.
+        // A timing edit can move or cancel that edge without starting the phrase over.
+        if (arpGatePending_ && static_cast<std::int32_t>(clockCount_ - arpGateEnd_) >= 0) {
+            if (arpCount_ && ((arpStepFlags() & stepOn) || !playingPattern_.rest))
+                arpStep_ = (arpStep_ + 1) % arpCount_;
+            if (patternEnabled_) ++arpGrid_;
+            arpGatePending_ = false;
+        }
+        if (!realign && arpPulse_ == 0) {
             if (!patternEnabled_ || arpGrid_ % playingPattern_.length == 0) {
                 playingPattern_ = pattern_;
                 if (patternQueued_) {
                     arpGrid_ = 0;
                     arpSequenceDirty_ = true;
+                    arpPlayingMode_ = arpMode_;
+                    arpPlayingOctaves_ = arpOct_;
                 }
                 patternQueued_ = false;
             }
             if (!patternQueued_) {
-                playingPattern_.mode = arpMode_;
                 playingPattern_.division = arpDiv_;
-                playingPattern_.octaves = arpOct_;
                 playingPattern_.swing = arpSwing_ - 50;
             }
             arpInterval_ = ticksPerStep(playingPattern_.division, 50 + playingPattern_.swing, !arpEven_);
             arpEven_ = !arpEven_;
             arpRatchet_.fill(0);
-            const Byte flags = patternEnabled_ ? playingPattern_.steps[arpGrid_++ % playingPattern_.length] : stepOn;
+            const Byte flags = arpStepFlags();
             const unsigned gate = std::max(1u, arpInterval_ * arpGate_ / 100);
             ratchetAt_ = (flags & (stepRatchet | stepSustain)) == stepRatchet ? arpInterval_ / 2 : 0;
             const auto firstGate = ratchetAt_ ? std::max(1u, gate / 2) : gate;
             ratchetLength_ = firstGate;
+            arpGateEnd_ = clockCount_ + ratchetAt_ + firstGate;
+            arpGatePending_ = true;
             if (!(flags & stepSustain)) {
                 for (unsigned pitch = 0; pitch < arpSustained_.size(); ++pitch) {
                     if (arpSustained_[pitch]) arpEnds_[pitch] = clockCount_ + firstGate;
@@ -1592,7 +1636,7 @@ void Controller::clockPulse()
                 arpSustained_.fill(false);
             }
             performArp(flags, firstGate, ratchetAt_ != 0);
-        } else if (arpPulse_ == ratchetAt_) {
+        } else if (!realign && arpPulse_ == ratchetAt_) {
             for (unsigned pitch = 0; pitch < arpRatchet_.size(); ++pitch) {
                 if (arpRatchet_[pitch]) soundArpNote(pitch, arpRatchet_[pitch], ratchetLength_);
             }
