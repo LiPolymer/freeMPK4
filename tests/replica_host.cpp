@@ -1602,6 +1602,29 @@ void localUi()
     std::puts("Local UI targets, overlays, save notice, protection and source slot regression OK");
 }
 
+void presetTempo(int bpm)
+{
+    Controller c;
+    c.begin(defaults(), 2);
+    press(c, Button::octaveUp);
+    button(c, Button::shift, true, 10);
+    press(c, Button::loop, 11);
+    button(c, Button::shift, false, 12);
+    turn(c, InputKind::encoder, 0, 4, 13);
+    press(c, Button::encoder, 14);
+    turn(c, InputKind::encoder, 0, bpm - 120, 15);
+
+    button(c, Button::shift, true, 20);
+    press(c, Button::octaveUp, 21);
+    button(c, Button::shift, false, 22);
+    turn(c, InputKind::encoder, 0, 1, 23);
+    press(c, Button::encoder, 24);
+    assert(c.pendingSave() == 3);
+    const auto saved = c.preset(3);
+    hostCommand(c, 0, 0x62, {4});
+    std::printf("%u %u %d %d\n", saved.bytes[0x12], saved.bytes[0x13], c.view().tempo, c.view().octave);
+}
+
 void globalEffects()
 {
     Controller c;
@@ -2188,6 +2211,7 @@ int main(int argc, char** argv)
     if (command == "local-menu" && argc == 3) localMenu(argv[2]);
     if (command == "preset-menus" && argc == 3) presetMenus(std::atoi(argv[2]));
     if (command == "local-ui") localUi();
+    if (command == "preset-tempo" && argc == 3) presetTempo(std::atoi(argv[2]));
     if (command == "global-effects") globalEffects();
     if (command == "arp-knob" && argc == 6)
         arpKnob(std::atoi(argv[2]), std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5]));

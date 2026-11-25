@@ -689,6 +689,40 @@ def check_arp_live_edits(stock, pristine, image, native):
     print(f"{count} live Arp edits match v1.43 note edges on internal and external clock")
 
 
+def check_preset_tempo(stock, pristine, image, native):
+    def skip(machine, _address, _size, _user):
+        machine.reg_write(UC_ARM_REG_PC, machine.reg_read(UC_ARM_REG_LR))
+
+    saved = bytearray(275)
+
+    def save_byte(machine, address, size, user):
+        saved[machine.reg_read(UC_ARM_REG_R2)] = machine.reg_read(UC_ARM_REG_R1) & 127
+        skip(machine, address, size, user)
+
+    hooks = [stock.hook_add(UC_HOOK_CODE, skip, begin=addr, end=addr)
+             for addr in (0x0802024E, 0x08013508, 0x080215F0, 0x08021340, 0x0801BB16)]
+    hooks.append(stock.hook_add(UC_HOOK_CODE, save_byte, begin=0x0801B45E, end=0x0801B45E))
+    try:
+        for bpm in (120, 127, 128, 180, 240):
+            reference_session(stock, pristine, image, 2, [])
+            stock.mem_write(RAM + 0x105E0, b"\x0b")  # Save To
+            stock.mem_write(RAM + 0x105E6, b"\x03")  # next User slot
+            stock.mem_write(RAM + 0x57A, b"\x05")    # octave +1
+            stock.mem_write(RAM + 0x1054E, struct.pack("<H", bpm))
+            call(stock, 0x0801F87A, 14)
+            stock.mem_write(RAM + 0xF900, bytes(saved))
+            stock.mem_write(RAM + 0x1054E, struct.pack("<H", 120))
+            call(stock, 0x08015FC6)
+            loaded = struct.unpack("<H", stock.mem_read(RAM + 0x1054E, 2))[0]
+            octave = stock.mem_read(RAM + 0x57A, 1)[0] - 4
+            actual = tuple(map(int, native("preset-tempo", bpm).split()))
+            assert actual == (saved[0x12], saved[0x13], loaded, octave), (bpm, actual, loaded, octave)
+    finally:
+        for hook in hooks:
+            stock.hook_del(hook)
+    print("Five stock Save To tempos and octave retention match v1.43")
+
+
 def check_controller(stock, image, exe):
     def native(*args):
         return subprocess.check_output([str(exe), *map(str, args)], text=True).strip()
@@ -731,6 +765,7 @@ def check_controller(stock, image, exe):
     check_transport_controls(stock, pristine, native)
     check_encoder_routing(stock, pristine, image, native)
     check_menu_controls(stock, pristine, image, native)
+    check_preset_tempo(stock, pristine, image, native)
     messages = [vendor_message(0x66, n) for n in range(17)]
     messages += [vendor_message(c) for c in (0x13, 0x19, 0x3B, 0x5A, 0x68, 0x6B, 0x6C, 0x6D)]
     messages += [vendor_message(0x6E, i) for i in range(8)]

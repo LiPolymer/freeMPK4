@@ -244,9 +244,6 @@ void Controller::activateProgram(const Program& program)
     silence();
     current_ = program;
     if (screen_ == Screen::home) presetTitleAt_ = now_;
-    octave_ = static_cast<Byte>(std::clamp((current_.bytes[0x12] < 64 ? current_.bytes[0x12] : current_.bytes[0x12] - 128) + 4, 0, 8));
-    octaveFlashStarted_ = now_;
-    octaveFlashing_ = octave_ != 4;
     padMode_ = std::min<Byte>(current_.bytes[0x16], 2);
     parameterExpires_ = now_;
     keyCurve_ = std::min<Byte>(current_.bytes[0x1c], 2);
@@ -260,7 +257,10 @@ void Controller::activateProgram(const Program& program)
     for (const auto button : {Button::tap, Button::minus, Button::plus, Button::shift})
         hostButtons_[static_cast<unsigned>(button)] = {};
     for (unsigned i = 0; i < knobValues_.size(); ++i) knobValues_[i] = seven(current_.knob(i).low);
-    if (current_.bytes[0x13] >= 30) setTempo(current_.bytes[0x13]);
+    const unsigned savedTempo = (current_.bytes[0x12] << 7) | current_.bytes[0x13];
+    // Older replica saves can contain an octave in the high field.
+    const auto bpm = savedTempo <= 300 ? savedTempo : current_.bytes[0x13];
+    if (bpm >= 30) setTempo(bpm);
     show(Screen::home);
 }
 
@@ -271,6 +271,9 @@ void Controller::save(unsigned index)
         show(Screen::saveProtected);
         return;
     }
+    // Stock serializes the live tempo just before writing the working preset.
+    current_.bytes[0x12] = static_cast<Byte>(tempo_ >> 7);
+    current_.bytes[0x13] = static_cast<Byte>(tempo_ & 127);
     presets_[index] = current_;
     dirtyPresets_ |= static_cast<std::uint16_t>(1u << index);
     show(Screen::savePending);
@@ -697,7 +700,6 @@ void Controller::changeOctave(int delta)
     octave_ = next;
     octaveFlashStarted_ = now_;
     octaveFlashing_ = octave_ != 4;
-    current_.bytes[0x12] = (octave_ - 4) & 0x7f;
 }
 
 void Controller::setClockSource(Byte source)
@@ -1324,7 +1326,6 @@ void Controller::hostFeedback(unsigned cable, const UsbMidiPacket& packet)
 void Controller::setTempo(int bpm)
 {
     tempo_ = static_cast<unsigned>(std::clamp(bpm, 30, 300));
-    current_.bytes[0x13] = seven(static_cast<int>(tempo_));
 }
 
 void Controller::tapTempo()
